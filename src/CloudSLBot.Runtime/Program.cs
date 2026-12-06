@@ -1,3 +1,4 @@
+using CloudSLBot.Core.Accounts;
 using CloudSLBot.Protocol.LibreMetaverse;
 using CloudSLBot.Runtime.Configuration;
 using CloudSLBot.Runtime.Workers;
@@ -10,6 +11,21 @@ if (!File.Exists(configPath))
 {
     Console.Error.WriteLine($"Configuration file not found: {configPath}");
     Console.Error.WriteLine("Copy config/accounts.example.json to config/accounts.json and set each password environment variable.");
+    return 2;
+}
+
+if (!int.TryParse(Environment.GetEnvironmentVariable("SLBOT_SHARD_COUNT") ?? "1", out var shardCount)
+    || shardCount < 1)
+{
+    Console.Error.WriteLine("SLBOT_SHARD_COUNT must be a positive integer.");
+    return 2;
+}
+
+if (!int.TryParse(Environment.GetEnvironmentVariable("SLBOT_SHARD_INDEX") ?? "0", out var shardIndex)
+    || shardIndex < 0
+    || shardIndex >= shardCount)
+{
+    Console.Error.WriteLine("SLBOT_SHARD_INDEX must be an integer between zero and SLBOT_SHARD_COUNT - 1.");
     return 2;
 }
 
@@ -31,9 +47,15 @@ catch (Exception exception) when (exception is IOException or System.Text.Json.J
     return 2;
 }
 
-Console.WriteLine($"Starting {configuration.Accounts.Count} account worker(s). Press Ctrl+C to stop.");
+var assignedAccounts = configuration.Accounts
+    .Where(account => AccountShard.GetIndex(account.AccountId, shardCount) == shardIndex)
+    .ToArray();
 
-var workers = configuration.Accounts.Select(async account =>
+Console.WriteLine(
+    $"Starting {assignedAccounts.Length} of {configuration.Accounts.Count} account worker(s) " +
+    $"on shard {shardIndex + 1}/{shardCount}. Press Ctrl+C to stop.");
+
+var workers = assignedAccounts.Select(async account =>
 {
     var worker = new AccountWorker(account, new LibreMetaverseGridSession(), Console.WriteLine);
     try
