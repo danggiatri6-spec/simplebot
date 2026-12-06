@@ -1,0 +1,17 @@
+.git
+.github
+**/bin
+**/obj
+**/TestResults
+**/.vs
+**/.idea
+**/.vscode
+.env
+.env.*
+!.env.example
+deployment/.env
+config/accounts.json
+secrets
+logs
+data
+artifacts
