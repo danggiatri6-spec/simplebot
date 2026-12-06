@@ -47,6 +47,14 @@ chmod 600 deployment/.env
 
 Never commit either `deployment/.env` or `config/accounts.json`.
 
+Before starting any grid sessions, run an offline preflight that validates the manifest and confirms every referenced password environment variable is populated. It does not log in or open a network session:
+
+```bash
+docker compose --env-file deployment/.env -f deployment/docker-compose.yml run --rm --no-deps slbot --validate-config /app/config/accounts.json
+```
+
+The preflight reports missing variable names only, never secret values.
+
 ## Start one node
 
 ```bash
