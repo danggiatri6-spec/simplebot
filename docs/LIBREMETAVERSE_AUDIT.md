@@ -1,32 +1,49 @@
-# P0-01: LibreMetaverse Preliminary Audit
+# LibreMetaverse Phase 0 API Audit
 
 Audit date: 2026-12-06
-Status: Preliminary; live protocol and ARM64 validation remain open.
 
-## Upstream
-- Repository: https://github.com/cinderblocks/libremetaverse
-- Description: C# fork of libOpenMetaverse focused on current Second Life/OpenSimulator compatibility, performance, multithreading, memory management and dependency injection.
-- Repository reports BSD-3-Clause license.
-- Upstream README lists .NET SDK 8.0, 9.0 and 10.0, with .NET 10 recommended.
-- Upstream README identifies the `LibreMetaverse` NuGet package as the client package for login, movement, chat, building, inventory, groups and land.
-- Upstream includes a SimpleBot example. Its source demonstrates `GridClient`, `Network.LoginAsync`, login progress/disconnect events, `Self.IM`, simulator chat events and InstantMessage sending.
+## Upstream identity and license
 
-## Preliminary implications
-- Keep the adapter in its own project and isolate all upstream types there.
-- Use .NET 10 for this repository.
-- The upstream sample is useful API evidence, but it is not proof that every operation or current Grid behavior is reliable.
-- Do not pin a package version until the NuGet release and matching source tag/commit are verified.
-- The example project currently targets net8.0/net9.0 in its project file while the README also recommends net10.0; this discrepancy should be checked against the actual package/release before integration.
+- Upstream: https://github.com/cinderblocks/libremetaverse
+- License reported by GitHub repository metadata: BSD-3-Clause.
+- Audited release: v3.5.0 (published 2026-11-25).
+- The upstream README identifies `LibreMetaverse` as the umbrella client package for bots and clients. The package family is split into client, transport, protocol, assets, structured data, and shared types.
+- The upstream README states .NET SDK 8, 9, and 10 are supported, with .NET 10 recommended.
 
-## Still unverified
-- Successful login to the current Second Life production Grid.
-- Exact current API flow for teleport-offer event handling and acceptance.
-- Linux ARM64 restore/build/runtime behavior for the selected package and its transitive dependencies.
-- Memory/CPU footprint per idle connected account.
-- 10+ simultaneous sessions and reconnect-storm behavior.
+## Verified APIs from upstream source
 
-## Sources
-- https://github.com/cinderblocks/libremetaverse
-- https://raw.githubusercontent.com/cinderblocks/libremetaverse/master/README.md
-- https://raw.githubusercontent.com/cinderblocks/libremetaverse/master/Programs/examples/SimpleBot/SimpleBot.cs
-- https://raw.githubusercontent.com/cinderblocks/libremetaverse/master/Programs/examples/SimpleBot/SimpleBot.csproj
+The upstream `Programs/examples/SimpleBot/SimpleBot.cs` sample demonstrates:
+
+- `new GridClient()`
+- `Network.DefaultLoginParams(firstName, lastName, password, channel, version)`
+- `await Network.LoginAsync(loginParams, cancellationToken)`
+- `Self.IM` for incoming instant-message events
+- `Self.InstantMessage(UUID, string)` for sending IMs
+- `Network.Logout()` for logout
+
+The upstream source additionally confirms:
+
+- `InstantMessageEventArgs.IM` contains `FromAgentID`, `Dialog`, `IMSessionID`, and `Message`.
+- `InstantMessageDialog.RequestTeleport` and `RequestLure` are teleport-lure request dialog values.
+- `Self.TeleportLureRespond(requesterID, sessionID, accept)` is the response API.
+- `GridClient` implements `IAsyncDisposable` on .NET 8+.
+
+## Implementation decision
+
+- Pin `LibreMetaverse` package to 3.5.0 rather than floating to latest.
+- Keep all upstream API usage inside `CloudSLBot.Protocol.LibreMetaverse`.
+- Implement one `GridClient` per `IGridSession` / account.
+- Map IM sender/session UUIDs to System.Guid at the adapter boundary.
+- Expose incoming teleport-lure offers to the Core layer. Authorization/allowlisting must be enforced by the supervisor/policy layer before calling `RespondToTeleportOfferAsync`.
+- Only the two lure dialog types are surfaced as teleport offers. Other IM dialogs are ignored by this adapter.
+- Credentials are passed directly to LibreMetaverse and are not logged or persisted by this adapter.
+
+## Not yet verified
+
+- NuGet restore/build against the pinned package in this repository CI.
+- Successful login against a live Second Life grid.
+- Whether all current grid invitation variants are represented by the two surfaced dialog values.
+- Real-world logout timing, reconnect behavior, ARM64 runtime behavior, and per-account memory/CPU use.
+- 10+ concurrent account soak behavior.
+
+A passing CI build validates compile-time API compatibility only. It does not replace a live-grid test.
