@@ -1,7 +1,9 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from analyze_container_samples import analyze, format_bytes, parse_pair, parse_size, percentile
 
 
