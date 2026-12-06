@@ -35,6 +35,8 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private readonly bool _openBrowser;
 
     private Process? _workerProcess;
+    private TimeSpan _lastCpuTime;
+    private long _lastCpuTimestamp;
     private string _cloudUrl = string.Empty;
     private string _prefix;
 
@@ -520,38 +522,76 @@ public sealed class ControlPlaneServer : IAsyncDisposable
 
     private WorkerStatus GetWorkerStatus()
     {
-        var running = _workerProcess is not null && !_workerProcess.HasExited;
+        var proc = _workerProcess;
+        var running = proc is not null && !proc.HasExited;
+        ResourceMetrics? resources = null;
+
         if (!running)
         {
             _accountStates.Clear();
+            _lastCpuTimestamp = 0;
         }
-        int? pid = running ? _workerProcess?.Id : null;
+        else if (proc is not null)
+        {
+            try
+            {
+                proc.Refresh();
+                var currentCpu = proc.TotalProcessorTime;
+                var now = Stopwatch.GetTimestamp();
+                var cpuPercent = 0d;
+                if (_lastCpuTimestamp > 0)
+                {
+                    var elapsed = Stopwatch.GetElapsedTime(_lastCpuTimestamp, now);
+                    if (elapsed > TimeSpan.Zero)
+                    {
+                        cpuPercent = Math.Clamp(
+                            (currentCpu - _lastCpuTime).TotalMilliseconds / elapsed.TotalMilliseconds / Math.Max(1, Environment.ProcessorCount) * 100d,
+                            0d,
+                            100d);
+                    }
+                }
+
+                _lastCpuTime = currentCpu;
+                _lastCpuTimestamp = now;
+                resources = new ResourceMetrics(
+                    Math.Round(cpuPercent, 1),
+                    Math.Round(proc.WorkingSet64 / 1024d / 1024d, 1),
+                    Math.Round(proc.PrivateMemorySize64 / 1024d / 1024d, 1),
+                    proc.Threads.Count);
+            }
+            catch
+            {
+                // Process may have exited concurrently.
+            }
+        }
+
+        int? pid = running ? proc?.Id : null;
         string logs;
         lock (_logLock)
         {
             logs = string.Join(Environment.NewLine, _logLines);
         }
         var states = new Dictionary<string, string>(_accountStates, StringComparer.OrdinalIgnoreCase);
-        return new WorkerStatus(true, running, pid, logs, null, states);
+        return new WorkerStatus(true, running, pid, logs, null, states, resources);
     }
 
     private async Task<WorkerStatus> FetchCloudStatusAsync(CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_cloudUrl))
         {
-            return new WorkerStatus(false, false, null, string.Empty, "未配置云端地址", null);
+            return new WorkerStatus(false, false, null, string.Empty, "未配置云端地址", null, null);
         }
 
         try
         {
             var status = await _httpClient.GetFromJsonAsync<WorkerStatus>($"{_cloudUrl}/api/status", JsonOptions, cancellationToken).ConfigureAwait(false);
             return status is null
-                ? new WorkerStatus(false, false, null, string.Empty, "云端返回空状态", null)
+                ? new WorkerStatus(false, false, null, string.Empty, "云端返回空状态", null, null)
                 : status with { Reachable = true };
         }
         catch (Exception ex)
         {
-            return new WorkerStatus(false, false, null, string.Empty, ex.Message, null);
+            return new WorkerStatus(false, false, null, string.Empty, ex.Message, null, null);
         }
     }
 
@@ -683,5 +723,6 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private sealed record SecretRequest(string EnvName, string Password);
     private sealed record CloudUrlRequest(string CloudUrl);
     private sealed record OperationResult(bool Ok, string Message);
-    private sealed record WorkerStatus(bool Reachable, bool Running, int? Pid, string Logs, string? Error, Dictionary<string, string>? AccountStates);
+    private sealed record ResourceMetrics(double CpuPercent, double WorkingSetMiB, double PrivateMiB, int Threads);
+    private sealed record WorkerStatus(bool Reachable, bool Running, int? Pid, string Logs, string? Error, Dictionary<string, string>? AccountStates, ResourceMetrics? Resources);
 }

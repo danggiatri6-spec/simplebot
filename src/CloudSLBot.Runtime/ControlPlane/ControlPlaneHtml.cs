@@ -105,6 +105,7 @@ internal static class ControlPlaneHtml
         <strong>电脑本地节点 (local)</strong>
         <span id="localBadge" class="badge off">未运行</span>
       </div>
+      <div id="localRes" style="font-size:12px; color:#94a3b8; margin-top:6px;">CPU: -- | 物理内存: -- | 私有内存: -- | 线程: --</div>
       <pre id="localLogs">暂无日志</pre>
     </div>
     <div class="col card">
@@ -112,6 +113,7 @@ internal static class ControlPlaneHtml
         <strong>云端节点 (cloud)</strong>
         <span id="cloudBadge" class="badge off">未连接</span>
       </div>
+      <div id="cloudRes" style="font-size:12px; color:#94a3b8; margin-top:6px;">CPU: -- | 物理内存: -- | 私有内存: -- | 线程: --</div>
       <pre id="cloudLogs">暂无日志</pre>
     </div>
   </div>
@@ -270,9 +272,15 @@ internal static class ControlPlaneHtml
           }
         }
         updateAccountBadges();
+        function formatResources(r) {
+          if (!r) return 'CPU: -- | 物理内存: -- | 私有内存: -- | 线程: --';
+          return `CPU: ${r.cpuPercent}% | 物理内存: ${r.workingSetMiB} MiB | 私有内存: ${r.privateMiB} MiB | 线程: ${r.threads}`;
+        }
+
         const lb = document.getElementById('localBadge');
         lb.textContent = data.localStatus.running ? ('运行中 (PID ' + data.localStatus.pid + ')') : '未运行';
         lb.className = 'badge ' + (data.localStatus.running ? 'on' : 'off');
+        document.getElementById('localRes').textContent = formatResources(data.localStatus.resources);
         updateLogBox('localLogs', data.localStatus.logs);
 
         const cConn = document.getElementById('cloudConnBadge');
@@ -280,15 +288,18 @@ internal static class ControlPlaneHtml
         if (!data.cloudUrl) {
           cConn.textContent = '未配置'; cConn.className = 'badge off';
           cb.textContent = '未配置'; cb.className = 'badge off';
+          document.getElementById('cloudRes').textContent = formatResources(null);
           updateLogBox('cloudLogs', '未配置云端地址');
         } else if (!data.cloudStatus.reachable) {
           cConn.textContent = '连接失败'; cConn.className = 'badge err';
           cb.textContent = '离线'; cb.className = 'badge err';
+          document.getElementById('cloudRes').textContent = formatResources(null);
           updateLogBox('cloudLogs', data.cloudStatus.error || '无法连接云端 Agent');
         } else {
           cConn.textContent = '已自动连接'; cConn.className = 'badge on';
           cb.textContent = data.cloudStatus.running ? ('运行中 (PID ' + data.cloudStatus.pid + ')') : '已连接(未运行)';
           cb.className = 'badge ' + (data.cloudStatus.running ? 'on' : 'off');
+          document.getElementById('cloudRes').textContent = formatResources(data.cloudStatus.resources);
           updateLogBox('cloudLogs', data.cloudStatus.logs);
         }
       } catch (_) {}
