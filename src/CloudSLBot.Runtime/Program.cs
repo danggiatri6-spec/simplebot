@@ -1,9 +1,22 @@
 using System.Runtime.InteropServices;
-using CloudSLBot.Core.Accounts;
 using CloudSLBot.Protocol.LibreMetaverse;
 using CloudSLBot.Runtime.Configuration;
+using CloudSLBot.Runtime.ControlPlane;
 using CloudSLBot.Runtime.Diagnostics;
 using CloudSLBot.Runtime.Workers;
+
+if (args.Length > 0 && (args[0] == "--dashboard" || args[0] == "--agent"))
+{
+    var isDashboard = args[0] == "--dashboard";
+    return await ControlPlaneServer.RunFromArgsAsync(isDashboard, args[1..]);
+}
+
+if (args.Length == 0
+    && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SLBOT_CONFIG_PATH"))
+    && !File.Exists("config/accounts.json"))
+{
+    return await ControlPlaneServer.RunFromArgsAsync(true, ["--open"]);
+}
 
 var validateConfigurationOnly = args.Length > 0 && args[0] == "--validate-config";
 var configPath = validateConfigurationOnly
@@ -31,6 +44,17 @@ if (!int.TryParse(Environment.GetEnvironmentVariable("SLBOT_SHARD_INDEX") ?? "0"
     Console.Error.WriteLine("SLBOT_SHARD_INDEX must be an integer between zero and SLBOT_SHARD_COUNT - 1.");
     return 2;
 }
+
+var runnerRole = Environment.GetEnvironmentVariable("SLBOT_RUNNER_ROLE");
+if (!string.IsNullOrWhiteSpace(runnerRole)
+    && !string.Equals(runnerRole, "local", StringComparison.OrdinalIgnoreCase)
+    && !string.Equals(runnerRole, "cloud", StringComparison.OrdinalIgnoreCase))
+{
+    Console.Error.WriteLine("SLBOT_RUNNER_ROLE must be 'local' or 'cloud' when set.");
+    return 2;
+}
+
+runnerRole = string.IsNullOrWhiteSpace(runnerRole) ? null : runnerRole.Trim().ToLowerInvariant();
 
 using var cancellation = new CancellationTokenSource();
 Console.CancelKeyPress += (_, eventArgs) =>
@@ -61,24 +85,25 @@ catch (Exception exception) when (exception is IOException or System.Text.Json.J
 
 if (validateConfigurationOnly)
 {
-    var missingVariables = configuration.GetMissingPasswordEnvironmentVariables();
+    var missingVariables = configuration.GetMissingPasswordEnvironmentVariables(runnerRole: runnerRole);
     if (missingVariables.Count > 0)
     {
         Console.Error.WriteLine("Missing or empty password environment variable(s): " + string.Join(", ", missingVariables));
         return 2;
     }
 
-    Console.WriteLine($"Configuration valid: {configuration.Accounts.Count} account(s). No grid sessions were started.");
+    var roleLabel = runnerRole ?? "all";
+    Console.WriteLine($"Configuration valid: {configuration.Accounts.Count} account(s) (role={roleLabel}). No grid sessions were started.");
     return 0;
 }
 
-var assignedAccounts = configuration.Accounts
-    .Where(account => AccountShard.GetIndex(account.AccountId, shardCount) == shardIndex)
-    .ToArray();
+var assignedAccounts = configuration.SelectAccounts(runnerRole, shardCount, shardIndex);
 
 Console.WriteLine(
-    $"Starting {assignedAccounts.Length} of {configuration.Accounts.Count} account worker(s) " +
-    $"on shard {shardIndex + 1}/{shardCount}. Press Ctrl+C to stop.");
+    $"Starting {assignedAccounts.Count} of {configuration.Accounts.Count} account worker(s) " +
+    $"on shard {shardIndex + 1}/{shardCount}" +
+    (runnerRole is null ? "." : $" (role={runnerRole}).") +
+    " Press Ctrl+C to stop.");
 
 using var diagnosticsCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
 var diagnosticsTask = RuntimeDiagnostics.RunAsync(

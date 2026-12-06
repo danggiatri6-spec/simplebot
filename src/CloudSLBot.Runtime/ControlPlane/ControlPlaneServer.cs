@@ -1,0 +1,656 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using CloudSLBot.Runtime.Configuration;
+
+namespace CloudSLBot.Runtime.ControlPlane;
+
+public sealed class ControlPlaneServer : IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true
+    };
+
+    private readonly bool _isDashboard;
+    private readonly string _role;
+    private readonly string _configPath;
+    private readonly string _cloudLinkPath;
+    private readonly string _envSecretsPath;
+    private HttpListener _listener = new();
+    private readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(5) };
+    private readonly ConcurrentDictionary<string, string> _secrets = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _workerLock = new(1, 1);
+    private readonly object _logLock = new();
+    private readonly Queue<string> _logLines = new();
+    private readonly string _bindHost;
+    private readonly int _port;
+    private readonly bool _openBrowser;
+
+    private Process? _workerProcess;
+    private string _cloudUrl = string.Empty;
+    private string _prefix;
+
+    private ControlPlaneServer(bool isDashboard, string role, string configPath, string bindHost, int port, bool openBrowser)
+    {
+        _isDashboard = isDashboard;
+        _role = role;
+        _configPath = Path.GetFullPath(configPath);
+        _cloudLinkPath = Path.Combine(Path.GetDirectoryName(_configPath) ?? ".", "cloud-link.json");
+        _envSecretsPath = Path.Combine(Path.GetDirectoryName(_configPath) ?? ".", ".env");
+        _bindHost = bindHost;
+        _port = port;
+        _openBrowser = openBrowser;
+        _prefix = $"http://{bindHost}:{port}/";
+        LoadCloudUrl();
+        LoadEnvSecrets();
+    }
+
+    public static async Task<int> RunFromArgsAsync(bool isDashboard, string[] args)
+    {
+        var port = 18080;
+        var role = isDashboard ? "local" : "cloud";
+        var bindHost = isDashboard ? "127.0.0.1" : "+";
+        var configPath = Environment.GetEnvironmentVariable("SLBOT_CONFIG_PATH")
+            ?? Path.Combine(AppContext.BaseDirectory, "secrets", "accounts.json");
+        var openBrowser = false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out var parsedPort):
+                    port = parsedPort;
+                    break;
+                case "--role" when i + 1 < args.Length:
+                    role = args[++i].Trim().ToLowerInvariant();
+                    break;
+                case "--bind" when i + 1 < args.Length:
+                    bindHost = args[++i].Trim();
+                    break;
+                case "--config" when i + 1 < args.Length:
+                    configPath = args[++i];
+                    break;
+                case "--open":
+                    openBrowser = true;
+                    break;
+            }
+        }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+        using var sigterm = OperatingSystem.IsWindows()
+            ? null
+            : PosixSignalRegistration.Create(PosixSignal.SIGTERM, c => { c.Cancel = true; cts.Cancel(); });
+
+        try
+        {
+            await using var server = new ControlPlaneServer(isDashboard, role, configPath, bindHost, port, openBrowser);
+            await server.RunAsync(cts.Token).ConfigureAwait(false);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Control plane error: {ex.Message}");
+            if (OperatingSystem.IsWindows() && !Console.IsInputRedirected)
+            {
+                Console.WriteLine("Press Enter to exit...");
+                Console.ReadLine();
+            }
+            return 1;
+        }
+    }
+
+    private async Task RunAsync(CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_configPath) ?? ".");
+        var bound = false;
+        HttpListenerException? lastError = null;
+        for (var candidatePort = _port; candidatePort < _port + 20; candidatePort++)
+        {
+            var candidatePrefix = $"http://{_bindHost}:{candidatePort}/";
+            var listener = new HttpListener();
+            listener.Prefixes.Add(candidatePrefix);
+            try
+            {
+                listener.Start();
+                _listener.Close();
+                _listener = listener;
+                _prefix = candidatePrefix;
+                bound = true;
+                break;
+            }
+            catch (HttpListenerException ex)
+            {
+                lastError = ex;
+                listener.Close();
+            }
+        }
+
+        if (!bound)
+        {
+            throw (Exception?)lastError ?? new InvalidOperationException($"Unable to bind HTTP port starting at {_port}.");
+        }
+
+        Console.WriteLine($"Control plane ({(_isDashboard ? "dashboard" : "agent")}, role={_role}) listening on {_prefix}");
+        if (_isDashboard && _openBrowser)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(_prefix) { UseShellExecute = true });
+            }
+            catch { /* ignore browser launch failures */ }
+        }
+
+        using var reg = cancellationToken.Register(() =>
+        {
+            try { _listener.Stop(); } catch { /* ignore during shutdown */ }
+        });
+
+        while (!cancellationToken.IsCancellationRequested && _listener.IsListening)
+        {
+            HttpListenerContext context;
+            try
+            {
+                context = await _listener.GetContextAsync().ConfigureAwait(false);
+            }
+            catch (HttpListenerException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+
+            _ = Task.Run(() => HandleRequestAsync(context, cancellationToken), cancellationToken);
+        }
+
+        await StopWorkerAsync().ConfigureAwait(false);
+    }
+
+    private async Task HandleRequestAsync(HttpListenerContext context, CancellationToken cancellationToken)
+    {
+        var req = context.Request;
+        var res = context.Response;
+        try
+        {
+            var path = req.Url?.AbsolutePath ?? "/";
+            if (_isDashboard && req.HttpMethod == "GET" && path == "/")
+            {
+                await WriteResponseAsync(res, 200, "text/html; charset=utf-8", ControlPlaneHtml.DashboardPage, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (req.HttpMethod == "GET" && path == "/api/status")
+            {
+                var status = GetWorkerStatus();
+                await WriteJsonAsync(res, 200, status, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (req.HttpMethod == "POST" && path == "/api/sync")
+            {
+                var syncReq = await JsonSerializer.DeserializeAsync<SyncRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                if (syncReq is null)
+                {
+                    await WriteJsonAsync(res, 400, new { ok = false, message = "Invalid sync payload." }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                var result = await ApplySyncAsync(syncReq, cancellationToken).ConfigureAwait(false);
+                await WriteJsonAsync(res, result.Ok ? 200 : 400, result, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (req.HttpMethod == "POST" && path == "/api/stop")
+            {
+                await StopWorkerAsync().ConfigureAwait(false);
+                await WriteJsonAsync(res, 200, new { ok = true, message = $"已停止 {_role} 节点。" }, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            if (_isDashboard)
+            {
+                if (req.HttpMethod == "GET" && path == "/api/state")
+                {
+                    var accounts = await LoadAccountsSafeAsync(cancellationToken).ConfigureAwait(false);
+                    var savedSecretVars = accounts
+                        .Select(a => a.PasswordEnvironmentVariable)
+                        .Distinct(StringComparer.Ordinal)
+                        .Where(v => _secrets.ContainsKey(v) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(v)))
+                        .ToArray();
+                    var localStatus = GetWorkerStatus();
+                    var cloudStatus = await FetchCloudStatusAsync(cancellationToken).ConfigureAwait(false);
+                    await WriteJsonAsync(res, 200, new { cloudUrl = _cloudUrl, accounts, savedSecretVars, localStatus, cloudStatus }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req.HttpMethod == "POST" && path == "/api/account-secret")
+                {
+                    var secretReq = await JsonSerializer.DeserializeAsync<SecretRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                    if (secretReq is not null && !string.IsNullOrWhiteSpace(secretReq.EnvName) && !string.IsNullOrEmpty(secretReq.Password))
+                    {
+                        _secrets[secretReq.EnvName.Trim()] = secretReq.Password;
+                        SaveEnvSecrets();
+                    }
+                    await WriteJsonAsync(res, 200, new { ok = true }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req.HttpMethod == "POST" && path == "/api/cloud-url")
+                {
+                    var urlReq = await JsonSerializer.DeserializeAsync<CloudUrlRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                    _cloudUrl = (urlReq?.CloudUrl ?? string.Empty).Trim().TrimEnd('/');
+                    SaveCloudUrl();
+                    var cloudStatus = await FetchCloudStatusAsync(cancellationToken).ConfigureAwait(false);
+                    var msg = string.IsNullOrEmpty(_cloudUrl)
+                        ? "已清除云端地址，仅本地运行。"
+                        : cloudStatus.Reachable
+                            ? $"已成功连接到云端 Agent ({_cloudUrl})。"
+                            : $"已保存云端地址，但暂未连上：{cloudStatus.Error}";
+                    await WriteJsonAsync(res, 200, new { ok = string.IsNullOrEmpty(_cloudUrl) || cloudStatus.Reachable, message = msg }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req.HttpMethod == "POST" && path == "/api/apply")
+                {
+                    var applyReq = await JsonSerializer.DeserializeAsync<ApplyRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                    if (applyReq is null)
+                    {
+                        await WriteJsonAsync(res, 400, new { ok = false, message = "请求体无效。" }, cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+
+                    // 1. Stop local first so accounts moving local -> cloud never double-login.
+                    await StopWorkerAsync().ConfigureAwait(false);
+
+                    // 2. Push to cloud if configured (cloud will stop its worker, update config, and start cloud accounts).
+                    var cloudNote = string.Empty;
+                    if (!string.IsNullOrWhiteSpace(_cloudUrl))
+                    {
+                        var cloudSecrets = new Dictionary<string, string>(StringComparer.Ordinal);
+                        foreach (var acc in applyReq.Accounts.Where(a => string.Equals(a.Target, "cloud", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            if (_secrets.TryGetValue(acc.PasswordEnvironmentVariable, out var val))
+                            {
+                                cloudSecrets[acc.PasswordEnvironmentVariable] = val;
+                            }
+                        }
+
+                        try
+                        {
+                            using var response = await _httpClient.PostAsJsonAsync(
+                                $"{_cloudUrl}/api/sync",
+                                new SyncRequest(applyReq.Accounts, cloudSecrets),
+                                JsonOptions,
+                                cancellationToken).ConfigureAwait(false);
+                            var cloudResult = await response.Content.ReadFromJsonAsync<OperationResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+                            cloudNote = $"；云端: {cloudResult?.Message ?? response.StatusCode.ToString()}";
+                        }
+                        catch (Exception ex)
+                        {
+                            cloudNote = $"；云端同步失败: {ex.Message}";
+                        }
+                    }
+
+                    // 3. Apply locally.
+                    var localResult = await ApplySyncAsync(new SyncRequest(applyReq.Accounts, null), cancellationToken).ConfigureAwait(false);
+                    await WriteJsonAsync(res, localResult.Ok ? 200 : 400, new { ok = localResult.Ok, message = $"本地: {localResult.Message}{cloudNote}" }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req.HttpMethod == "POST" && path == "/api/stop-local")
+                {
+                    await StopWorkerAsync().ConfigureAwait(false);
+                    await WriteJsonAsync(res, 200, new { ok = true, message = "已停止本地 Worker。" }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req.HttpMethod == "POST" && path == "/api/stop-cloud")
+                {
+                    if (string.IsNullOrWhiteSpace(_cloudUrl))
+                    {
+                        await WriteJsonAsync(res, 400, new { ok = false, message = "未配置云端地址。" }, cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+                    try
+                    {
+                        using var response = await _httpClient.PostAsync($"{_cloudUrl}/api/stop", null, cancellationToken).ConfigureAwait(false);
+                        var result = await response.Content.ReadFromJsonAsync<OperationResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+                        await WriteJsonAsync(res, 200, new { ok = true, message = result?.Message ?? "已发送停止指令到云端。" }, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        await WriteJsonAsync(res, 502, new { ok = false, message = $"停止云端失败: {ex.Message}" }, cancellationToken).ConfigureAwait(false);
+                    }
+                    return;
+                }
+            }
+
+            res.StatusCode = 404;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await WriteJsonAsync(res, 500, new { ok = false, message = ex.Message }, cancellationToken).ConfigureAwait(false);
+            }
+            catch { /* ignore response write failure */ }
+        }
+        finally
+        {
+            try { res.Close(); } catch { /* ignore */ }
+        }
+    }
+
+    private async Task<OperationResult> ApplySyncAsync(SyncRequest syncReq, CancellationToken cancellationToken)
+    {
+        if (syncReq.Secrets is not null)
+        {
+            var changed = false;
+            foreach (var kv in syncReq.Secrets)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrEmpty(kv.Value))
+                {
+                    _secrets[kv.Key] = kv.Value;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                SaveEnvSecrets();
+            }
+        }
+
+        await _workerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await StopWorkerUnsafeAsync().ConfigureAwait(false);
+
+            var config = new RuntimeConfiguration(syncReq.Accounts);
+            var json = JsonSerializer.Serialize(config, JsonOptions);
+            await File.WriteAllTextAsync(_configPath, json, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+
+            var assigned = config.Accounts.Count == 0
+                ? []
+                : config.SelectAccounts(_role, 1, 0);
+
+            if (assigned.Count == 0)
+            {
+                AppendLog($"[{_role}] 0 accounts assigned; worker remains stopped.");
+                return new OperationResult(true, "当前节点分配 0 个账号，保持停止。");
+            }
+
+            var missing = config.GetMissingPasswordEnvironmentVariables(
+                name => _secrets.TryGetValue(name, out var val) ? val : Environment.GetEnvironmentVariable(name),
+                _role);
+            if (missing.Count > 0)
+            {
+                var msg = "缺少密码环境变量: " + string.Join(", ", missing);
+                AppendLog($"[{_role}] {msg}");
+                return new OperationResult(false, msg);
+            }
+
+            StartWorkerUnsafe();
+            return new OperationResult(true, $"已启动 {assigned.Count} 个账号。");
+        }
+        finally
+        {
+            _workerLock.Release();
+        }
+    }
+
+    private void StartWorkerUnsafe()
+    {
+        var processPath = Environment.ProcessPath;
+        var entryAssembly = typeof(ControlPlaneServer).Assembly.Location;
+        var useApphost = !string.IsNullOrWhiteSpace(processPath)
+            && !Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = useApphost ? processPath! : "dotnet",
+            Arguments = useApphost ? $"\"{_configPath}\"" : $"\"{entryAssembly}\" \"{_configPath}\"",
+            WorkingDirectory = AppContext.BaseDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        psi.Environment["SLBOT_RUNNER_ROLE"] = _role;
+        psi.Environment["SLBOT_SHARD_COUNT"] = "1";
+        psi.Environment["SLBOT_SHARD_INDEX"] = "0";
+        foreach (var kv in _secrets)
+        {
+            psi.Environment[kv.Key] = kv.Value;
+        }
+
+        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start worker process.");
+        proc.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
+        proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        _workerProcess = proc;
+        AppendLog($"[{_role}] started worker PID {proc.Id}.");
+    }
+
+    private async Task StopWorkerAsync()
+    {
+        await _workerLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopWorkerUnsafeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _workerLock.Release();
+        }
+    }
+
+    private async Task StopWorkerUnsafeAsync()
+    {
+        if (_workerProcess is null)
+        {
+            return;
+        }
+
+        var proc = _workerProcess;
+        _workerProcess = null;
+        if (!proc.HasExited)
+        {
+            try
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    using var kill = Process.Start(new ProcessStartInfo("kill", $"-TERM {proc.Id}") { UseShellExecute = false, CreateNoWindow = true });
+                    if (kill is not null) await kill.WaitForExitAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+
+                using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            }
+            AppendLog($"[{_role}] worker stopped.");
+        }
+
+        proc.Dispose();
+    }
+
+    private async Task<IReadOnlyList<AccountConfiguration>> LoadAccountsSafeAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(_configPath))
+        {
+            return [];
+        }
+
+        try
+        {
+            await using var stream = File.OpenRead(_configPath);
+            var cfg = await JsonSerializer.DeserializeAsync<RuntimeConfiguration>(stream, JsonOptions, cancellationToken).ConfigureAwait(false);
+            return cfg?.Accounts ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private WorkerStatus GetWorkerStatus()
+    {
+        var running = _workerProcess is not null && !_workerProcess.HasExited;
+        int? pid = running ? _workerProcess?.Id : null;
+        string logs;
+        lock (_logLock)
+        {
+            logs = string.Join(Environment.NewLine, _logLines);
+        }
+        return new WorkerStatus(true, running, pid, logs, null);
+    }
+
+    private async Task<WorkerStatus> FetchCloudStatusAsync(CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_cloudUrl))
+        {
+            return new WorkerStatus(false, false, null, string.Empty, "未配置云端地址");
+        }
+
+        try
+        {
+            var status = await _httpClient.GetFromJsonAsync<WorkerStatus>($"{_cloudUrl}/api/status", JsonOptions, cancellationToken).ConfigureAwait(false);
+            return status is null
+                ? new WorkerStatus(false, false, null, string.Empty, "云端返回空状态")
+                : status with { Reachable = true };
+        }
+        catch (Exception ex)
+        {
+            return new WorkerStatus(false, false, null, string.Empty, ex.Message);
+        }
+    }
+
+    private void AppendLog(string line)
+    {
+        lock (_logLock)
+        {
+            _logLines.Enqueue(line);
+            while (_logLines.Count > 200)
+            {
+                _logLines.Dequeue();
+            }
+        }
+    }
+
+    private void LoadCloudUrl()
+    {
+        try
+        {
+            if (File.Exists(_cloudLinkPath))
+            {
+                var doc = JsonSerializer.Deserialize<CloudUrlRequest>(File.ReadAllText(_cloudLinkPath), JsonOptions);
+                _cloudUrl = (doc?.CloudUrl ?? string.Empty).Trim().TrimEnd('/');
+            }
+        }
+        catch { /* ignore */ }
+    }
+
+    private void SaveCloudUrl()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_cloudLinkPath) ?? ".");
+            File.WriteAllText(_cloudLinkPath, JsonSerializer.Serialize(new CloudUrlRequest(_cloudUrl), JsonOptions));
+        }
+        catch { /* ignore */ }
+    }
+
+    private void LoadEnvSecrets()
+    {
+        try
+        {
+            if (!File.Exists(_envSecretsPath))
+            {
+                return;
+            }
+
+            foreach (var rawLine in File.ReadAllLines(_envSecretsPath, Encoding.UTF8))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line.StartsWith('#'))
+                {
+                    continue;
+                }
+
+                var separator = line.IndexOf('=');
+                if (separator <= 0)
+                {
+                    continue;
+                }
+
+                var key = line[..separator].Trim();
+                var value = line[(separator + 1)..];
+                if (!string.IsNullOrWhiteSpace(key) && !string.IsNullOrEmpty(value))
+                {
+                    _secrets[key] = value;
+                }
+            }
+        }
+        catch { /* ignore */ }
+    }
+
+    private void SaveEnvSecrets()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_envSecretsPath) ?? ".");
+            var lines = _secrets
+                .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => $"{kv.Key}={kv.Value.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal)}");
+            File.WriteAllLines(_envSecretsPath, lines, Encoding.UTF8);
+        }
+        catch { /* ignore */ }
+    }
+
+    private static async Task WriteJsonAsync<T>(HttpListenerResponse res, int statusCode, T payload, CancellationToken cancellationToken)
+    {
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+        await WriteResponseAsync(res, statusCode, "application/json; charset=utf-8", json, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task WriteResponseAsync(HttpListenerResponse res, int statusCode, string contentType, string body, CancellationToken cancellationToken)
+    {
+        var bytes = Encoding.UTF8.GetBytes(body);
+        res.StatusCode = statusCode;
+        res.ContentType = contentType;
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopWorkerAsync().ConfigureAwait(false);
+        _httpClient.Dispose();
+        _listener.Close();
+        _workerLock.Dispose();
+    }
+
+    private sealed record SyncRequest(IReadOnlyList<AccountConfiguration> Accounts, Dictionary<string, string>? Secrets);
+    private sealed record ApplyRequest(IReadOnlyList<AccountConfiguration> Accounts);
+    private sealed record SecretRequest(string EnvName, string Password);
+    private sealed record CloudUrlRequest(string CloudUrl);
+    private sealed record OperationResult(bool Ok, string Message);
+    private sealed record WorkerStatus(bool Reachable, bool Running, int? Pid, string Logs, string? Error);
+}
