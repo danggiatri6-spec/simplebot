@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup><ProjectReference Include="../CloudSLBot.Core/CloudSLBot.Core.csproj" /></ItemGroup>
+  <!-- Add a pinned LibreMetaverse dependency only after P0-01 API/license/ARM64 audit. -->
+</Project>
