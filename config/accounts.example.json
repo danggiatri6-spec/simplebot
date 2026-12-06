@@ -5,14 +5,16 @@
       "firstName": "FirstName",
       "lastName": "LastName",
       "passwordEnvironmentVariable": "SLBOT_PRIMARY_PASSWORD",
-      "allowedHostAvatarIds": []
+      "allowedHostAvatarIds": [],
+      "enableInstantMessageNotifications": false
     },
     {
       "accountId": "secondary",
       "firstName": "SecondName",
       "lastName": "Resident",
       "passwordEnvironmentVariable": "SLBOT_SECONDARY_PASSWORD",
-      "allowedHostAvatarIds": []
+      "allowedHostAvatarIds": [],
+      "enableInstantMessageNotifications": false
     }
   ]
 }
