@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
-  <ItemGroup><ProjectReference Include="../CloudSLBot.Core/CloudSLBot.Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CloudSLBot.Core/CloudSLBot.Core.csproj" />
+    <ProjectReference Include="../CloudSLBot.Protocol.LibreMetaverse/CloudSLBot.Protocol.LibreMetaverse.csproj" />
+  </ItemGroup>
 </Project>
