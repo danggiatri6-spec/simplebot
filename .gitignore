@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example
+secrets/
+data/
+logs/
+*.user
+*.suo
+TestResults/
+coverage/
