@@ -8,5 +8,6 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <ProjectReference Include="../../src/CloudSLBot.Core/CloudSLBot.Core.csproj" />
+    <ProjectReference Include="../../src/CloudSLBot.Runtime/CloudSLBot.Runtime.csproj" />
   </ItemGroup>
 </Project>
