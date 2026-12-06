@@ -54,10 +54,15 @@ docker compose --env-file deployment/.env -f deployment/docker-compose.yml up -d
 docker compose --env-file deployment/.env -f deployment/docker-compose.yml logs -f
 ```
 
-The compose file sets `restart: unless-stopped`, read-only root filesystem,
-non-root runtime image, dropped Linux capabilities, and bounded log rotation.
-It exposes no inbound ports. A web administration service is not part of this
-runtime deployment yet.
+The compose file sets `restart: unless-stopped`, sends SIGTERM on stop, and
+allows 45 seconds for graceful shutdown. It also uses a read-only root filesystem,
+non-root runtime image, dropped Linux capabilities, PID limit, and bounded log
+rotation. It exposes no inbound ports. The chiseled runtime image has no shell or
+curl/wget, and the bot intentionally exposes no HTTP listener, so this profile
+does not install a misleading shell-based Docker healthcheck. Docker restart
+policy handles process exits; it does not detect a logically stalled grid session.
+Optional CPU/memory limits are shown commented in the compose file: set them only
+after measuring the host and account workload.
 
 ## Add nodes with account sharding
 
@@ -74,6 +79,21 @@ Example for two hosts:
 The assignment uses a stable SHA-256-based hash. Changing the shard count can
 move accounts between hosts; stop the old shard owners before starting the new
 assignment to avoid duplicate logins.
+
+## Resource sampling
+
+From the repository root, start the desired shard and then sample its container:
+
+```bash
+CONTAINER_ID=$(docker compose --env-file deployment/.env -f deployment/docker-compose.yml ps -q slbot)
+bash scripts/collect-container-samples.sh "$CONTAINER_ID" 1440 60
+```
+
+Arguments are container ID/name, duration in minutes (default 1440), and interval
+seconds (default 60). The script writes a timestamped CSV in the current directory
+and records Docker CPU, memory, network, block I/O, and PID metrics. Keep the CSV
+with the matching shard count/index and runtime logs. Run separate staged trials
+for 1, 5, 10, 20, and 25 unique accounts; never duplicate an account across shards.
 
 ## 20+ account rollout
 
@@ -94,3 +114,7 @@ The Dockerfile builds for the architecture selected by Docker BuildKit
 (`linux/amd64` or `linux/arm64`). Use a multi-platform builder when publishing
 an image manifest for a registry. CI validates both runtime identifiers by
 publishing the .NET application for `linux-x64` and `linux-arm64`.
+
+## Graceful shutdown and resource limits
+
+`docker compose stop` sends SIGTERM and waits up to 45 seconds before forced termination. The runtime maps SIGTERM and Ctrl+C to the same cancellation token so account workers can disconnect and dispose their sessions. Increase `stop_grace_period` only if measured shutdowns need longer. CPU and memory limits are deliberately not hard-coded: uncomment and tune `mem_limit`/`cpus` in the compose file only after collecting baseline samples, otherwise an arbitrary cap can cause reconnect loops or OOM kills.
