@@ -60,8 +60,12 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         var port = 18080;
         var role = isDashboard ? "local" : "cloud";
         var bindHost = isDashboard ? "127.0.0.1" : "+";
+        var baseDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var rootDir = Path.GetFileName(baseDir).Equals("bin", StringComparison.OrdinalIgnoreCase)
+            ? Directory.GetParent(baseDir)?.FullName ?? baseDir
+            : baseDir;
         var configPath = Environment.GetEnvironmentVariable("SLBOT_CONFIG_PATH")
-            ?? Path.Combine(AppContext.BaseDirectory, "secrets", "accounts.json");
+            ?? Path.Combine(rootDir, "secrets", "accounts.json");
         var openBrowser = false;
 
         for (var i = 0; i < args.Length; i++)

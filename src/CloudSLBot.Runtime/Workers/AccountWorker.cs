@@ -59,7 +59,10 @@ public sealed class AccountWorker(
 
                 retryAttempt++;
                 var delay = CalculateRetryDelay(retryAttempt, InitialRetryDelay, MaximumRetryDelay);
-                log($"[{configuration.AccountId}] session ended ({exception.GetType().Name}); retry {retryAttempt} in {delay.TotalSeconds:F0}s.");
+                var detail = exception is InvalidOperationException or IOException
+                    ? $"{exception.GetType().Name}: {exception.Message}"
+                    : exception.GetType().Name;
+                log($"[{configuration.AccountId}] session ended ({detail}); retry {retryAttempt} in {delay.TotalSeconds:F0}s.");
 
                 try
                 {

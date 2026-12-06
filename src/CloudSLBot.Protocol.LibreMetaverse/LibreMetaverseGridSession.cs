@@ -57,7 +57,13 @@ public sealed class LibreMetaverseGridSession : IGridSession
             var succeeded = await _client.Network.LoginAsync(login, cancellationToken).ConfigureAwait(false);
             if (!succeeded)
             {
-                throw new InvalidOperationException("Second Life grid login failed. Check the account and grid status.");
+                var reason = string.IsNullOrWhiteSpace(_client.Network.LoginErrorKey)
+                    ? _client.Network.LoginMessage
+                    : $"{_client.Network.LoginErrorKey}: {_client.Network.LoginMessage}";
+                throw new InvalidOperationException(
+                    string.IsNullOrWhiteSpace(reason)
+                        ? "Second Life grid login failed. Check the account and grid status."
+                        : $"Second Life grid login failed ({reason.Trim()}).");
             }
         }
         finally
