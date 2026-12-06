@@ -14,5 +14,15 @@ public interface IGridSession : IAsyncDisposable
 }
 
 public sealed record GridLoginCredentials(string FirstName, string LastName, string Password);
-public sealed record InstantMessageReceivedEventArgs(Guid SenderId, string Message);
-public sealed record TeleportOfferReceivedEventArgs(Guid OfferId, Guid SenderId);
+
+public sealed class InstantMessageReceivedEventArgs(Guid senderId, string message) : EventArgs
+{
+    public Guid SenderId { get; } = senderId;
+    public string Message { get; } = message;
+}
+
+public sealed class TeleportOfferReceivedEventArgs(Guid offerId, Guid senderId) : EventArgs
+{
+    public Guid OfferId { get; } = offerId;
+    public Guid SenderId { get; } = senderId;
+}
