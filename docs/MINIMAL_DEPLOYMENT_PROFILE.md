@@ -53,4 +53,6 @@ The runtime emits one process-level snapshot every 60 seconds:
 - Process thread count and ThreadPool worker/I/O utilization.
 - Gen 0/1/2 collection counters.
 
-Sampling does not force garbage collection and does not inspect or log credentials, chat contents, or per-avatar protocol payloads. Keep the default one-minute interval for low-resource hosts. Use these snapshots together with host/container metrics during the staged soak test; a single memory sample is not a capacity result.
+Sampling does not force garbage collection and does not inspect or log credentials, chat contents, or per-avatar protocol payloads. Keep the default one-minute interval for low-resource hosts. Use these snapshots together with host/container metrics during the staged soak test; a single memory sample is not a capacity result. The deployment compose profile sends SIGTERM and allows 45 seconds for workers to stop cleanly. The runtime maps SIGTERM and Ctrl+C to the same cancellation path.
+
+The chiseled production image intentionally has no shell, curl, or wget, and the bot exposes no HTTP port. A shell-based Docker `HEALTHCHECK` would therefore be invalid; process restart policy is configured, but it cannot detect a stalled protocol session. Use the runtime diagnostics, reconnect logs, and the container sampling script for operational monitoring.
