@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using CloudSLBot.Core.Accounts;
 using CloudSLBot.Protocol.LibreMetaverse;
 using CloudSLBot.Runtime.Configuration;
@@ -36,6 +37,15 @@ Console.CancelKeyPress += (_, eventArgs) =>
     eventArgs.Cancel = true;
     cancellation.Cancel();
 };
+
+// Docker sends SIGTERM on stop. Convert it into the same cancellation path as Ctrl+C.
+using var sigtermRegistration = OperatingSystem.IsWindows()
+    ? null
+    : PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+    {
+        context.Cancel = true;
+        cancellation.Cancel();
+    });
 
 RuntimeConfiguration configuration;
 try
