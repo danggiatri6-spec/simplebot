@@ -13,10 +13,12 @@ public sealed class LibreMetaverseGridSession : IGridSession
     private readonly GridClient _client = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly ConcurrentDictionary<Guid, Guid> _teleportOffers = new();
+    private readonly bool _enableInstantMessageNotifications;
     private bool _disposed;
 
-    public LibreMetaverseGridSession()
+    public LibreMetaverseGridSession(bool enableInstantMessageNotifications = false)
     {
+        _enableInstantMessageNotifications = enableInstantMessageNotifications;
         _client.Self.IM += OnInstantMessage;
     }
 
@@ -142,7 +144,8 @@ public sealed class LibreMetaverseGridSession : IGridSession
             return;
         }
 
-        if (message.Dialog == InstantMessageDialog.MessageFromAgent)
+        if (_enableInstantMessageNotifications
+            && message.Dialog == InstantMessageDialog.MessageFromAgent)
         {
             InstantMessageReceived?.Invoke(
                 this,
