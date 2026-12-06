@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using CloudSLBot.Core.Sessions;
 using LibreMetaverse;
 
@@ -11,7 +12,7 @@ public sealed class LibreMetaverseGridSession : IGridSession
 {
     private readonly GridClient _client = new();
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
-    private readonly Dictionary<Guid, Guid> _teleportOffers = [];
+    private readonly ConcurrentDictionary<Guid, Guid> _teleportOffers = new();
     private bool _disposed;
 
     public LibreMetaverseGridSession()
@@ -110,7 +111,7 @@ public sealed class LibreMetaverseGridSession : IGridSession
             throw new InvalidOperationException("Cannot respond to a teleport offer while disconnected.");
         }
 
-        if (!_teleportOffers.Remove(offerId, out var senderId))
+        if (!_teleportOffers.TryRemove(offerId, out var senderId))
         {
             throw new KeyNotFoundException("The teleport offer is unknown or has already been handled.");
         }
