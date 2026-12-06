@@ -43,3 +43,14 @@ Do not disable protocol keepalives or lower protocol timing intervals to chase d
 Google Cloud's Always Free e2-micro is useful for CI/control-plane experiments, but its shared CPU and approximately 1 GB RAM are not a credible, validated capacity claim for 20+ concurrent grid sessions. Do not deploy 20 accounts there until the soak test passes. Configure billing budgets/alerts and ensure no paid resources are provisioned; a budget alert alone is not a hard spending cap.
 
 No hosting provider can be described as guaranteed free and uninterrupted without validating its current quota, availability, and reclaim policy. If no free host passes the 20+ soak test, use an always-on device already owned by the operator as the worker host and keep cloud services limited to optional management.
+
+## Runtime resource diagnostics
+
+The runtime emits one process-level snapshot every 60 seconds:
+
+- CPU percentage normalized to the runtime's available processor count.
+- Working-set, private, and managed-heap memory.
+- Process thread count and ThreadPool worker/I/O utilization.
+- Gen 0/1/2 collection counters.
+
+Sampling does not force garbage collection and does not inspect or log credentials, chat contents, or per-avatar protocol payloads. Keep the default one-minute interval for low-resource hosts. Use these snapshots together with host/container metrics during the staged soak test; a single memory sample is not a capacity result.
