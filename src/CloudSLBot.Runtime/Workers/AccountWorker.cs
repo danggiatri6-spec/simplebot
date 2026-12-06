@@ -67,8 +67,9 @@ public sealed class AccountWorker(
                     ? $"[{configuration.AccountId}] accepted an allowlisted host teleport offer."
                     : $"[{configuration.AccountId}] declined a non-allowlisted teleport offer.");
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception)
             {
+                // Event callbacks are async-void by contract; contain every exception here.
                 log($"[{configuration.AccountId}] teleport offer response failed: {exception.GetType().Name}.");
             }
         }
