@@ -212,8 +212,13 @@ internal static class ControlPlaneHtml
       const existing = accounts.findIndex(a => a.accountId.toLowerCase() === id.toLowerCase());
       const item = { accountId: id, firstName: first, lastName: last, passwordEnvironmentVariable: envName, allowedHostAvatarIds: [], enableInstantMessageNotifications: false, target };
       if (existing >= 0) accounts[existing] = item; else accounts.push(item);
+      await fetch('/api/save-accounts', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ accounts })
+      });
       renderAccounts();
-      showMsg('已添加账号 ' + id + '，请点击「应用并同步启动」生效。');
+      showMsg('已保存账号 ' + id + ' 到本地配置' + (pass ? '（密码已写入 secrets/.env）' : '') + '。');
     }
 
     function editOne(idx) {
@@ -229,8 +234,13 @@ internal static class ControlPlaneHtml
       showMsg('正在修改账号 ' + acc.accountId + '：改完后点击「添加到列表」保存（密码留空则保留原密码）。');
     }
 
-    function removeAccount(idx) {
+    async function removeAccount(idx) {
       accounts.splice(idx, 1);
+      await fetch('/api/save-accounts', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ accounts })
+      });
       renderAccounts();
     }
 

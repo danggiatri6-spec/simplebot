@@ -288,11 +288,29 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 if (req.HttpMethod == "POST" && path == "/api/account-secret")
                 {
                     var secretReq = await JsonSerializer.DeserializeAsync<SecretRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
-                    if (secretReq is not null && !string.IsNullOrWhiteSpace(secretReq.EnvName) && !string.IsNullOrEmpty(secretReq.Password))
+                    if (secretReq is null || string.IsNullOrWhiteSpace(secretReq.EnvName) || string.IsNullOrEmpty(secretReq.Password))
                     {
-                        _secrets[secretReq.EnvName.Trim()] = secretReq.Password;
-                        SaveEnvSecrets();
+                        await WriteJsonAsync(res, 400, new { ok = false, message = "环境变量名或密码为空。" }, cancellationToken).ConfigureAwait(false);
+                        return;
                     }
+
+                    _secrets[secretReq.EnvName.Trim()] = secretReq.Password;
+                    SaveEnvSecrets();
+                    await WriteJsonAsync(res, 200, new { ok = true, envName = secretReq.EnvName.Trim() }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (req.HttpMethod == "POST" && path == "/api/save-accounts")
+                {
+                    var applyReq = await JsonSerializer.DeserializeAsync<ApplyRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                    if (applyReq is null)
+                    {
+                        await WriteJsonAsync(res, 400, new { ok = false, message = "请求体无效。" }, cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+
+                    var config = new RuntimeConfiguration(applyReq.Accounts);
+                    await File.WriteAllTextAsync(_configPath, JsonSerializer.Serialize(config, JsonOptions), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
                     await WriteJsonAsync(res, 200, new { ok = true }, cancellationToken).ConfigureAwait(false);
                     return;
                 }
@@ -892,15 +910,11 @@ public sealed class ControlPlaneServer : IAsyncDisposable
 
     private void SaveEnvSecrets()
     {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_envSecretsPath) ?? ".");
-            var lines = _secrets
-                .OrderBy(kv => kv.Key, StringComparer.Ordinal)
-                .Select(kv => $"{kv.Key}={kv.Value.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal)}");
-            File.WriteAllLines(_envSecretsPath, lines, Encoding.UTF8);
-        }
-        catch { /* ignore */ }
+        Directory.CreateDirectory(Path.GetDirectoryName(_envSecretsPath) ?? ".");
+        var lines = _secrets
+            .OrderBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => $"{kv.Key}={kv.Value.Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal)}");
+        File.WriteAllLines(_envSecretsPath, lines, Encoding.UTF8);
     }
 
     private static async Task WriteJsonAsync<T>(HttpListenerResponse res, int statusCode, T payload, CancellationToken cancellationToken)
