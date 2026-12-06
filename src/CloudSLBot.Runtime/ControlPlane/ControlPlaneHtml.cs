@@ -69,7 +69,7 @@ internal static class ControlPlaneHtml
         </select>
       </div>
       <div style="display:flex; align-items:flex-end;">
-        <button class="primary" onclick="addAccount()">添加到列表</button>
+        <button class="primary" id="btnAddOrSave" onclick="addAccount()">添加 / 保存修改</button>
       </div>
     </div>
   </div>
@@ -234,7 +234,18 @@ internal static class ControlPlaneHtml
       renderAccounts();
     }
 
+    async function flushPendingEditIfAny() {
+      const pendingId = document.getElementById('newId').value.trim();
+      const pendingFirst = document.getElementById('newFirst').value.trim();
+      const pendingLast = document.getElementById('newLast').value.trim();
+      const pendingPass = document.getElementById('newPass').value;
+      if (pendingId && pendingFirst && pendingLast && pendingPass) {
+        await addAccount();
+      }
+    }
+
     async function startOne(idx) {
+      await flushPendingEditIfAny();
       if (accounts[idx].target === 'disabled') {
         accounts[idx].target = 'local';
       }
@@ -277,6 +288,7 @@ internal static class ControlPlaneHtml
     }
 
     async function applyAndSync() {
+      await flushPendingEditIfAny();
       showMsg('正在停止旧端并同步启动本地与云端...');
       const res = await fetch('/api/apply', {
         method: 'POST',
