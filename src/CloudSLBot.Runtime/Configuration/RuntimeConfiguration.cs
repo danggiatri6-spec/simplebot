@@ -4,6 +4,18 @@ namespace CloudSLBot.Runtime.Configuration;
 
 public sealed record RuntimeConfiguration(IReadOnlyList<AccountConfiguration> Accounts)
 {
+    public IReadOnlyList<string> GetMissingPasswordEnvironmentVariables(
+        Func<string, string?>? getEnvironmentVariable = null)
+    {
+        getEnvironmentVariable ??= Environment.GetEnvironmentVariable;
+        return Accounts
+            .Select(account => account.PasswordEnvironmentVariable)
+            .Distinct(StringComparer.Ordinal)
+            .Where(name => string.IsNullOrWhiteSpace(getEnvironmentVariable(name)))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+    }
+
     public static async Task<RuntimeConfiguration> LoadAsync(string path, CancellationToken cancellationToken)
     {
         await using var stream = File.OpenRead(path);
