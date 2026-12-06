@@ -57,7 +57,10 @@ Console.WriteLine(
 
 var workers = assignedAccounts.Select(async account =>
 {
-    var worker = new AccountWorker(account, new LibreMetaverseGridSession(), Console.WriteLine);
+    var worker = new AccountWorker(
+        account,
+        new LibreMetaverseGridSession(account.EnableInstantMessageNotifications),
+        Console.WriteLine);
     try
     {
         await worker.RunAsync(cancellation.Token);
