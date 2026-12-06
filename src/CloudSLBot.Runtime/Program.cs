@@ -1,6 +1,7 @@
 using CloudSLBot.Core.Accounts;
 using CloudSLBot.Protocol.LibreMetaverse;
 using CloudSLBot.Runtime.Configuration;
+using CloudSLBot.Runtime.Diagnostics;
 using CloudSLBot.Runtime.Workers;
 
 var configPath = args.Length > 0
@@ -55,8 +56,25 @@ Console.WriteLine(
     $"Starting {assignedAccounts.Length} of {configuration.Accounts.Count} account worker(s) " +
     $"on shard {shardIndex + 1}/{shardCount}. Press Ctrl+C to stop.");
 
+using var diagnosticsCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+var diagnosticsTask = RuntimeDiagnostics.RunAsync(
+    TimeSpan.FromMinutes(1),
+    Console.WriteLine,
+    diagnosticsCancellation.Token);
+
 var workers = assignedAccounts.Select(account => RunAccountSafelyAsync(account, cancellation.Token));
 await Task.WhenAll(workers);
+diagnosticsCancellation.Cancel();
+
+try
+{
+    await diagnosticsTask;
+}
+catch (OperationCanceledException) when (diagnosticsCancellation.IsCancellationRequested)
+{
+    // Expected during graceful shutdown.
+}
+
 Console.WriteLine("All account workers stopped.");
 return 0;
 
