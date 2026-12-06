@@ -223,13 +223,29 @@ internal static class ControlPlaneHtml
         accounts[idx].target = 'local';
       }
       renderAccounts();
-      await applyAndSync();
+      showMsg('正在独立启动 ' + accounts[idx].accountId + '...');
+      const res = await fetch('/api/start-one', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ account: accounts[idx], accounts })
+      });
+      const data = await res.json();
+      showMsg(data.message, data.ok);
+      refreshState(false);
     }
 
     async function stopOne(idx) {
       accounts[idx].target = 'disabled';
       renderAccounts();
-      await applyAndSync();
+      showMsg('正在独立停止 ' + accounts[idx].accountId + '...');
+      const res = await fetch('/api/stop-one', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ accountId: accounts[idx].accountId, accounts })
+      });
+      const data = await res.json();
+      showMsg(data.message, data.ok);
+      refreshState(false);
     }
 
     async function saveCloudUrl() {

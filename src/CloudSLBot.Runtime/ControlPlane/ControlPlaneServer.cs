@@ -5,7 +5,9 @@ using System.Net.Http.Json;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using CloudSLBot.Protocol.LibreMetaverse;
 using CloudSLBot.Runtime.Configuration;
+using CloudSLBot.Runtime.Workers;
 
 namespace CloudSLBot.Runtime.ControlPlane;
 
@@ -27,6 +29,7 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(5) };
     private readonly ConcurrentDictionary<string, string> _secrets = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _accountStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ActiveAccountWorker> _activeWorkers = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _workerLock = new(1, 1);
     private readonly object _logLock = new();
     private readonly Queue<string> _logLines = new();
@@ -34,7 +37,6 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private readonly int _port;
     private readonly bool _openBrowser;
 
-    private Process? _workerProcess;
     private TimeSpan _lastCpuTime;
     private long _lastCpuTimestamp;
     private string _cloudUrl = string.Empty;
@@ -223,6 +225,50 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 return;
             }
 
+            if (req.HttpMethod == "POST" && path == "/api/start-one")
+            {
+                var oneReq = await JsonSerializer.DeserializeAsync<SingleAccountRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                if (oneReq is null || oneReq.Account is null)
+                {
+                    await WriteJsonAsync(res, 400, new { ok = false, message = "请求体无效。" }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (_isDashboard)
+                {
+                    var result = await StartOneDashboardAsync(oneReq, cancellationToken).ConfigureAwait(false);
+                    await WriteJsonAsync(res, result.Ok ? 200 : 400, result, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var result = await StartOneLocalAsync(oneReq.Account, oneReq.Secret, cancellationToken).ConfigureAwait(false);
+                    await WriteJsonAsync(res, result.Ok ? 200 : 400, result, cancellationToken).ConfigureAwait(false);
+                }
+                return;
+            }
+
+            if (req.HttpMethod == "POST" && path == "/api/stop-one")
+            {
+                var oneReq = await JsonSerializer.DeserializeAsync<SingleAccountStopRequest>(req.InputStream, JsonOptions, cancellationToken).ConfigureAwait(false);
+                if (oneReq is null || string.IsNullOrWhiteSpace(oneReq.AccountId))
+                {
+                    await WriteJsonAsync(res, 400, new { ok = false, message = "请求体无效。" }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
+                if (_isDashboard)
+                {
+                    var result = await StopOneDashboardAsync(oneReq, cancellationToken).ConfigureAwait(false);
+                    await WriteJsonAsync(res, result.Ok ? 200 : 400, result, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await StopOneLocalAsync(oneReq.AccountId, cancellationToken).ConfigureAwait(false);
+                    await WriteJsonAsync(res, 200, new { ok = true, message = $"已停止 {oneReq.AccountId}。" }, cancellationToken).ConfigureAwait(false);
+                }
+                return;
+            }
+
             if (_isDashboard)
             {
                 if (req.HttpMethod == "GET" && path == "/api/state")
@@ -275,10 +321,27 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                         return;
                     }
 
-                    // 1. Stop local first so accounts moving local -> cloud never double-login.
-                    await StopWorkerAsync().ConfigureAwait(false);
+                    // 1. Stop only local accounts that are no longer assigned to local (moved to cloud/disabled),
+                    //    leaving unaffected local accounts online.
+                    var desiredLocalIds = applyReq.Accounts
+                        .Where(a => string.Equals(a.Target, _role, StringComparison.OrdinalIgnoreCase))
+                        .Select(a => a.AccountId)
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-                    // 2. Push to cloud if configured (cloud will stop its worker, update config, and start cloud accounts).
+                    await _workerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        foreach (var runningId in _activeWorkers.Keys.Where(id => !desiredLocalIds.Contains(id)).ToArray())
+                        {
+                            await StopSingleAccountUnsafeAsync(runningId).ConfigureAwait(false);
+                        }
+                    }
+                    finally
+                    {
+                        _workerLock.Release();
+                    }
+
+                    // 2. Push to cloud if configured.
                     var cloudNote = string.Empty;
                     if (!string.IsNullOrWhiteSpace(_cloudUrl))
                     {
@@ -357,6 +420,124 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         }
     }
 
+    private string? ReadSecret(string name)
+        => _secrets.TryGetValue(name, out var val) ? val : Environment.GetEnvironmentVariable(name);
+
+    private async Task<OperationResult> StartOneDashboardAsync(SingleAccountRequest req, CancellationToken cancellationToken)
+    {
+        var acc = req.Account;
+        if (req.Accounts is not null)
+        {
+            var config = new RuntimeConfiguration(req.Accounts);
+            await File.WriteAllTextAsync(_configPath, JsonSerializer.Serialize(config, JsonOptions), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (string.Equals(acc.Target, "cloud", StringComparison.OrdinalIgnoreCase))
+        {
+            await StopOneLocalAsync(acc.AccountId, cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(_cloudUrl))
+            {
+                return new OperationResult(false, "未配置云端地址。");
+            }
+            _secrets.TryGetValue(acc.PasswordEnvironmentVariable, out var secret);
+            using var response = await _httpClient.PostAsJsonAsync(
+                $"{_cloudUrl}/api/start-one",
+                new SingleAccountRequest(acc, null, secret),
+                JsonOptions,
+                cancellationToken).ConfigureAwait(false);
+            return await response.Content.ReadFromJsonAsync<OperationResult>(JsonOptions, cancellationToken).ConfigureAwait(false)
+                ?? new OperationResult(response.IsSuccessStatusCode, response.StatusCode.ToString());
+        }
+
+        if (!string.IsNullOrWhiteSpace(_cloudUrl))
+        {
+            try
+            {
+                await _httpClient.PostAsJsonAsync(
+                    $"{_cloudUrl}/api/stop-one",
+                    new SingleAccountStopRequest(acc.AccountId, null),
+                    JsonOptions,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch { /* ignore if cloud unreachable */ }
+        }
+
+        return await StartOneLocalAsync(acc, req.Secret, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<OperationResult> StopOneDashboardAsync(SingleAccountStopRequest req, CancellationToken cancellationToken)
+    {
+        if (req.Accounts is not null)
+        {
+            var config = new RuntimeConfiguration(req.Accounts);
+            await File.WriteAllTextAsync(_configPath, JsonSerializer.Serialize(config, JsonOptions), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        }
+
+        await StopOneLocalAsync(req.AccountId, cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(_cloudUrl))
+        {
+            try
+            {
+                await _httpClient.PostAsJsonAsync(
+                    $"{_cloudUrl}/api/stop-one",
+                    new SingleAccountStopRequest(req.AccountId, null),
+                    JsonOptions,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch { /* ignore if cloud unreachable */ }
+        }
+        return new OperationResult(true, $"已停止账号 {req.AccountId}（不影响其他在线账号）。");
+    }
+
+    private async Task<OperationResult> StartOneLocalAsync(AccountConfiguration account, string? secret, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(secret))
+        {
+            _secrets[account.PasswordEnvironmentVariable] = secret;
+            SaveEnvSecrets();
+        }
+
+        await _workerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (string.IsNullOrWhiteSpace(ReadSecret(account.PasswordEnvironmentVariable)))
+            {
+                var msg = $"缺少密码环境变量: {account.PasswordEnvironmentVariable}";
+                AppendLog($"[{account.AccountId}] {msg}");
+                return new OperationResult(false, msg);
+            }
+
+            if (_activeWorkers.TryGetValue(account.AccountId, out var existing))
+            {
+                if (existing.Account == account)
+                {
+                    return new OperationResult(true, $"账号 {account.AccountId} 已在运行中。");
+                }
+                await StopSingleAccountUnsafeAsync(account.AccountId).ConfigureAwait(false);
+            }
+
+            StartSingleAccountUnsafe(account);
+            return new OperationResult(true, $"已独立启动账号 {account.AccountId}（不影响其他在线账号）。");
+        }
+        finally
+        {
+            _workerLock.Release();
+        }
+    }
+
+    private async Task StopOneLocalAsync(string accountId, CancellationToken cancellationToken)
+    {
+        await _workerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await StopSingleAccountUnsafeAsync(accountId).ConfigureAwait(false);
+        }
+        finally
+        {
+            _workerLock.Release();
+        }
+    }
+
     private async Task<OperationResult> ApplySyncAsync(SyncRequest syncReq, CancellationToken cancellationToken)
     {
         if (syncReq.Secrets is not null)
@@ -380,8 +561,6 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         await _workerLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await StopWorkerUnsafeAsync().ConfigureAwait(false);
-
             var config = new RuntimeConfiguration(syncReq.Accounts);
             var json = JsonSerializer.Serialize(config, JsonOptions);
             await File.WriteAllTextAsync(_configPath, json, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
@@ -390,15 +569,24 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 ? []
                 : config.SelectAccounts(_role, 1, 0);
 
+            var desiredById = assigned.ToDictionary(a => a.AccountId, StringComparer.OrdinalIgnoreCase);
+
+            // Stop workers that were removed or moved away from this role.
+            foreach (var runningId in _activeWorkers.Keys.ToArray())
+            {
+                if (!desiredById.TryGetValue(runningId, out var nextAcc) || _activeWorkers[runningId].Account != nextAcc)
+                {
+                    await StopSingleAccountUnsafeAsync(runningId).ConfigureAwait(false);
+                }
+            }
+
             if (assigned.Count == 0)
             {
                 AppendLog($"[{_role}] 0 accounts assigned; worker remains stopped.");
                 return new OperationResult(true, "当前节点分配 0 个账号，保持停止。");
             }
 
-            var missing = config.GetMissingPasswordEnvironmentVariables(
-                name => _secrets.TryGetValue(name, out var val) ? val : Environment.GetEnvironmentVariable(name),
-                _role);
+            var missing = config.GetMissingPasswordEnvironmentVariables(ReadSecret, _role);
             if (missing.Count > 0)
             {
                 var msg = "缺少密码环境变量: " + string.Join(", ", missing);
@@ -406,8 +594,17 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 return new OperationResult(false, msg);
             }
 
-            StartWorkerUnsafe(assigned);
-            return new OperationResult(true, $"已启动 {assigned.Count} 个账号。");
+            var started = 0;
+            foreach (var account in assigned)
+            {
+                if (!_activeWorkers.ContainsKey(account.AccountId))
+                {
+                    StartSingleAccountUnsafe(account);
+                    started++;
+                }
+            }
+
+            return new OperationResult(true, $"当前共 {assigned.Count} 个账号运行中（本次新启动 {started} 个）。");
         }
         finally
         {
@@ -415,44 +612,34 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         }
     }
 
-    private void StartWorkerUnsafe(IReadOnlyList<AccountConfiguration> assigned)
+    private void StartSingleAccountUnsafe(AccountConfiguration account)
     {
-        _accountStates.Clear();
-        foreach (var account in assigned)
-        {
-            _accountStates[account.AccountId] = "connecting";
-        }
+        _accountStates[account.AccountId] = "connecting";
+        var cts = new CancellationTokenSource();
+        var worker = new AccountWorker(
+            account,
+            () => new LibreMetaverseGridSession(account.EnableInstantMessageNotifications),
+            AppendLog,
+            ReadSecret);
 
-        var processPath = Environment.ProcessPath;
-        var entryAssembly = typeof(ControlPlaneServer).Assembly.Location;
-        var useApphost = !string.IsNullOrWhiteSpace(processPath)
-            && !Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase);
-
-        var psi = new ProcessStartInfo
+        var task = Task.Run(async () =>
         {
-            FileName = useApphost ? processPath! : "dotnet",
-            Arguments = useApphost ? $"\"{_configPath}\"" : $"\"{entryAssembly}\" \"{_configPath}\"",
-            WorkingDirectory = AppContext.BaseDirectory,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        psi.Environment["SLBOT_RUNNER_ROLE"] = _role;
-        psi.Environment["SLBOT_SHARD_COUNT"] = "1";
-        psi.Environment["SLBOT_SHARD_INDEX"] = "0";
-        foreach (var kv in _secrets)
-        {
-            psi.Environment[kv.Key] = kv.Value;
-        }
+            try
+            {
+                await worker.RunAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                // Graceful stop.
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[{account.AccountId}] worker stopped: {ex.GetType().Name}.");
+            }
+        });
 
-        var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start worker process.");
-        proc.OutputDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
-        proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) AppendLog(e.Data); };
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-        _workerProcess = proc;
-        AppendLog($"[{_role}] started worker PID {proc.Id}.");
+        _activeWorkers[account.AccountId] = new ActiveAccountWorker(account, cts, task);
+        AppendLog($"[{account.AccountId}] worker started.");
     }
 
     private async Task StopWorkerAsync()
@@ -460,7 +647,10 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         await _workerLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            await StopWorkerUnsafeAsync().ConfigureAwait(false);
+            foreach (var accountId in _activeWorkers.Keys.ToArray())
+            {
+                await StopSingleAccountUnsafeAsync(accountId).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -468,41 +658,29 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         }
     }
 
-    private async Task StopWorkerUnsafeAsync()
+    private async Task StopSingleAccountUnsafeAsync(string accountId)
     {
-        if (_workerProcess is null)
+        if (!_activeWorkers.TryRemove(accountId, out var active))
         {
             return;
         }
 
-        var proc = _workerProcess;
-        _workerProcess = null;
-        if (!proc.HasExited)
+        try
         {
-            try
-            {
-                if (!OperatingSystem.IsWindows())
-                {
-                    using var kill = Process.Start(new ProcessStartInfo("kill", $"-TERM {proc.Id}") { UseShellExecute = false, CreateNoWindow = true });
-                    if (kill is not null) await kill.WaitForExitAsync().ConfigureAwait(false);
-                }
-                else
-                {
-                    proc.Kill(entireProcessTree: true);
-                }
-
-                using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
-            }
-            catch
-            {
-                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
-            }
-            AppendLog($"[{_role}] worker stopped.");
+            active.Cts.Cancel();
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await active.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
-
-        _accountStates.Clear();
-        proc.Dispose();
+        catch
+        {
+            // Ignore timeout/cancellation during shutdown.
+        }
+        finally
+        {
+            active.Cts.Dispose();
+            _accountStates[accountId] = "offline";
+            AppendLog($"[{accountId}] stopped.");
+        }
     }
 
     private async Task<IReadOnlyList<AccountConfiguration>> LoadAccountsSafeAsync(CancellationToken cancellationToken)
@@ -526,19 +704,18 @@ public sealed class ControlPlaneServer : IAsyncDisposable
 
     private WorkerStatus GetWorkerStatus()
     {
-        var proc = _workerProcess;
-        var running = proc is not null && !proc.HasExited;
+        var running = !_activeWorkers.IsEmpty;
         ResourceMetrics? resources = null;
 
         if (!running)
         {
-            _accountStates.Clear();
             _lastCpuTimestamp = 0;
         }
-        else if (proc is not null)
+        else
         {
             try
             {
+                using var proc = Process.GetCurrentProcess();
                 proc.Refresh();
                 var currentCpu = proc.TotalProcessorTime;
                 var now = Stopwatch.GetTimestamp();
@@ -565,11 +742,11 @@ public sealed class ControlPlaneServer : IAsyncDisposable
             }
             catch
             {
-                // Process may have exited concurrently.
+                // Ignore transient sampling errors.
             }
         }
 
-        int? pid = running ? proc?.Id : null;
+        int? pid = running ? Environment.ProcessId : null;
         string logs;
         lock (_logLock)
         {
@@ -722,6 +899,9 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         _workerLock.Dispose();
     }
 
+    private sealed record ActiveAccountWorker(AccountConfiguration Account, CancellationTokenSource Cts, Task Task);
+    private sealed record SingleAccountRequest(AccountConfiguration Account, IReadOnlyList<AccountConfiguration>? Accounts, string? Secret);
+    private sealed record SingleAccountStopRequest(string AccountId, IReadOnlyList<AccountConfiguration>? Accounts);
     private sealed record SyncRequest(IReadOnlyList<AccountConfiguration> Accounts, Dictionary<string, string>? Secrets);
     private sealed record ApplyRequest(IReadOnlyList<AccountConfiguration> Accounts);
     private sealed record SecretRequest(string EnvName, string Password);

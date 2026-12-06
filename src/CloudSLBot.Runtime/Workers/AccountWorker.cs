@@ -12,7 +12,8 @@ namespace CloudSLBot.Runtime.Workers;
 public sealed class AccountWorker(
     AccountConfiguration configuration,
     Func<IGridSession> sessionFactory,
-    Action<string> log)
+    Action<string> log,
+    Func<string, string?>? getEnvironmentVariable = null)
 {
     private static readonly TimeSpan HealthCheckInterval = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan StableConnectionWindow = TimeSpan.FromMinutes(5);
@@ -24,7 +25,8 @@ public sealed class AccountWorker(
         ArgumentNullException.ThrowIfNull(sessionFactory);
         ArgumentNullException.ThrowIfNull(log);
 
-        var password = Environment.GetEnvironmentVariable(configuration.PasswordEnvironmentVariable);
+        var readEnv = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
+        var password = readEnv(configuration.PasswordEnvironmentVariable);
         if (string.IsNullOrEmpty(password))
         {
             throw new InvalidOperationException(
