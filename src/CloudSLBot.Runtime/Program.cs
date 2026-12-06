@@ -55,27 +55,29 @@ Console.WriteLine(
     $"Starting {assignedAccounts.Length} of {configuration.Accounts.Count} account worker(s) " +
     $"on shard {shardIndex + 1}/{shardCount}. Press Ctrl+C to stop.");
 
-var workers = assignedAccounts.Select(async account =>
+var workers = assignedAccounts.Select(account => RunAccountSafelyAsync(account, cancellation.Token));
+await Task.WhenAll(workers);
+Console.WriteLine("All account workers stopped.");
+return 0;
+
+static async Task RunAccountSafelyAsync(AccountConfiguration account, CancellationToken cancellationToken)
 {
     var worker = new AccountWorker(
         account,
-        new LibreMetaverseGridSession(account.EnableInstantMessageNotifications),
+        () => new LibreMetaverseGridSession(account.EnableInstantMessageNotifications),
         Console.WriteLine);
+
     try
     {
-        await worker.RunAsync(cancellation.Token);
+        await worker.RunAsync(cancellationToken).ConfigureAwait(false);
     }
-    catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
     {
         // Expected during graceful shutdown.
     }
     catch (Exception exception)
     {
-        // Exception details from protocol/login providers can contain sensitive server data.
+        // Configuration/secret errors are isolated to this account and never expose credentials.
         Console.Error.WriteLine($"[{account.AccountId}] worker stopped: {exception.GetType().Name}.");
     }
-});
-
-await Task.WhenAll(workers);
-Console.WriteLine("All account workers stopped.");
-return 0;
+}
