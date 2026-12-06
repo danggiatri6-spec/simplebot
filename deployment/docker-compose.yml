@@ -1,0 +1,30 @@
+services:
+  slbot:
+    build:
+      context: ..
+      dockerfile: deployment/Dockerfile
+    image: cloud-slbot:local
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      SLBOT_CONFIG_PATH: /app/config/accounts.json
+      SLBOT_SHARD_COUNT: ${SLBOT_SHARD_COUNT:-1}
+      SLBOT_SHARD_INDEX: ${SLBOT_SHARD_INDEX:-0}
+    command: ["/app/config/accounts.json"]
+    volumes:
+      - ../config/accounts.json:/app/config/accounts.json:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
