@@ -91,8 +91,10 @@ bash scripts/collect-container-samples.sh "$CONTAINER_ID" 1440 60
 
 Arguments are container ID/name, duration in minutes (default 1440), and interval
 seconds (default 60). The script writes a timestamped CSV in the current directory
-and records Docker CPU, memory, network, block I/O, and PID metrics. Keep the CSV
-with the matching shard count/index and runtime logs. Run separate staged trials
+and records Docker CPU, memory, network, block I/O, and PID metrics. Summarize a
+completed run with `python3 scripts/analyze-container-samples.py samples.csv
+--accounts 5 --output report.md`. Keep both files with the matching shard
+count/index and runtime logs. Run separate staged trials
 for 1, 5, 10, 20, and 25 unique accounts; never duplicate an account across shards.
 
 ## 20+ account rollout
@@ -118,3 +120,5 @@ publishing the .NET application for `linux-x64` and `linux-arm64`.
 ## Graceful shutdown and resource limits
 
 `docker compose stop` sends SIGTERM and waits up to 45 seconds before forced termination. The runtime maps SIGTERM and Ctrl+C to the same cancellation token so account workers can disconnect and dispose their sessions. Increase `stop_grace_period` only if measured shutdowns need longer. CPU and memory limits are deliberately not hard-coded: uncomment and tune `mem_limit`/`cpus` in the compose file only after collecting baseline samples, otherwise an arbitrary cap can cause reconnect loops or OOM kills.
+
+For CPU and memory summaries, use the analyzer's average, P95, and maximum values. Docker network counters are cumulative, not interval rates. The reported memory-per-account figure is only a rough container-memory division, not a direct measurement of an individual session.
