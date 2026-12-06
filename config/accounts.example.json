@@ -1,0 +1,18 @@
+{
+  "accounts": [
+    {
+      "accountId": "primary",
+      "firstName": "FirstName",
+      "lastName": "LastName",
+      "passwordEnvironmentVariable": "SLBOT_PRIMARY_PASSWORD",
+      "allowedHostAvatarIds": []
+    },
+    {
+      "accountId": "secondary",
+      "firstName": "SecondName",
+      "lastName": "Resident",
+      "passwordEnvironmentVariable": "SLBOT_SECONDARY_PASSWORD",
+      "allowedHostAvatarIds": []
+    }
+  ]
+}
