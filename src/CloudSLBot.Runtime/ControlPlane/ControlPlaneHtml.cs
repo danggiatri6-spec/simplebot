@@ -177,6 +177,7 @@ internal static class ControlPlaneHtml
           <td style="white-space:nowrap;">
             <button class="success" style="padding:4px 9px;font-size:12px;" onclick="startOne(${idx})">启动</button>
             <button class="danger" style="padding:4px 9px;font-size:12px;" onclick="stopOne(${idx})">停止</button>
+            <button class="primary" style="padding:4px 9px;font-size:12px;" onclick="editOne(${idx})">修改</button>
             <button class="ghost" style="padding:4px 9px;font-size:12px;" onclick="removeAccount(${idx})">移除</button>
           </td>
         `;
@@ -211,6 +212,19 @@ internal static class ControlPlaneHtml
       if (existing >= 0) accounts[existing] = item; else accounts.push(item);
       renderAccounts();
       showMsg('已添加账号 ' + id + '，请点击「应用并同步启动」生效。');
+    }
+
+    function editOne(idx) {
+      const acc = accounts[idx];
+      document.getElementById('newId').value = acc.accountId;
+      document.getElementById('newFirst').value = acc.firstName;
+      document.getElementById('newLast').value = acc.lastName;
+      document.getElementById('newPass').value = '';
+      document.getElementById('newPass').placeholder = '留空则保持原密码';
+      document.getElementById('newTarget').value = acc.target === 'disabled' ? 'local' : acc.target;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      document.getElementById('newFirst').focus();
+      showMsg('正在修改账号 ' + acc.accountId + '：改完后点击「添加到列表」保存（密码留空则保留原密码）。');
     }
 
     function removeAccount(idx) {
