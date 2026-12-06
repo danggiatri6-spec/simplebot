@@ -15,3 +15,17 @@ jobs:
       - run: dotnet restore CloudSLBot.sln
       - run: dotnet build CloudSLBot.sln --no-restore --configuration Release
       - run: dotnet test CloudSLBot.sln --no-build --configuration Release
+
+  publish-rid:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [linux-x64, linux-arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish runtime identifier
+        run: dotnet publish src/CloudSLBot.Runtime/CloudSLBot.Runtime.csproj --configuration Release --runtime ${{ matrix.rid }} --self-contained false --output artifacts/${{ matrix.rid }}
