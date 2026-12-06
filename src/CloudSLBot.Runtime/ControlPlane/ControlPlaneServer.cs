@@ -383,6 +383,27 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                     return;
                 }
 
+                if (req.HttpMethod == "POST" && path == "/api/stop-all")
+                {
+                    await StopWorkerAsync().ConfigureAwait(false);
+                    var cloudNote = string.Empty;
+                    if (!string.IsNullOrWhiteSpace(_cloudUrl))
+                    {
+                        try
+                        {
+                            using var response = await _httpClient.PostAsync($"{_cloudUrl}/api/stop", null, cancellationToken).ConfigureAwait(false);
+                            var result = await response.Content.ReadFromJsonAsync<OperationResult>(JsonOptions, cancellationToken).ConfigureAwait(false);
+                            cloudNote = $"；云端: {result?.Message ?? "已停止"}";
+                        }
+                        catch (Exception ex)
+                        {
+                            cloudNote = $"；云端停止失败: {ex.Message}";
+                        }
+                    }
+                    await WriteJsonAsync(res, 200, new { ok = true, message = $"已全部停止本地账号{cloudNote}" }, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
                 if (req.HttpMethod == "POST" && path == "/api/stop-cloud")
                 {
                     if (string.IsNullOrWhiteSpace(_cloudUrl))
