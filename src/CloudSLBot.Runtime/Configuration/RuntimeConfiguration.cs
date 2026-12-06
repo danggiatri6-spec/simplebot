@@ -53,4 +53,5 @@ public sealed record AccountConfiguration(
     string FirstName,
     string LastName,
     string PasswordEnvironmentVariable,
-    IReadOnlyList<string> AllowedHostAvatarIds);
+    IReadOnlyList<string> AllowedHostAvatarIds,
+    bool EnableInstantMessageNotifications = false);
