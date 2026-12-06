@@ -14,7 +14,7 @@ public sealed class LibreMetaverseGridSession : IGridSession
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly ConcurrentDictionary<Guid, Guid> _teleportOffers = new();
     private readonly bool _enableInstantMessageNotifications;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public LibreMetaverseGridSession(bool enableInstantMessageNotifications = false)
     {
@@ -182,8 +182,9 @@ public sealed class LibreMetaverseGridSession : IGridSession
         }
         finally
         {
+            // Keep the small semaphore alive: concurrent idempotent DisposeAsync calls may
+            // already be waiting on it, and disposing it here can race their Release().
             _lifecycle.Release();
-            _lifecycle.Dispose();
         }
     }
 }
