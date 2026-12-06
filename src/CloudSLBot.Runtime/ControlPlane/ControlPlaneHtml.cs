@@ -79,6 +79,7 @@ internal static class ControlPlaneHtml
       <h2 style="margin:0;">账号分配列表（勾选在本地或云端运行）</h2>
       <div style="display:flex; gap:8px;">
         <button class="success" onclick="applyAndSync()">应用并同步启动（本地 + 云端）</button>
+        <button class="primary" onclick="startAllLocal()">全部设为本地并启动</button>
         <button class="danger" onclick="stopRole('local')">停止本地</button>
         <button class="danger" onclick="stopRole('cloud')">停止云端</button>
       </div>
@@ -284,6 +285,12 @@ internal static class ControlPlaneHtml
       const data = await res.json();
       showMsg(data.message, data.ok);
       refreshState(false);
+    }
+
+    async function startAllLocal() {
+      accounts.forEach(a => { if (a.target === 'disabled') a.target = 'local'; });
+      renderAccounts();
+      await applyAndSync();
     }
 
     async function stopRole(role) {

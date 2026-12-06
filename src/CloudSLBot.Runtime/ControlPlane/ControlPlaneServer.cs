@@ -586,17 +586,16 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 return new OperationResult(true, "当前节点分配 0 个账号，保持停止。");
             }
 
-            var missing = config.GetMissingPasswordEnvironmentVariables(ReadSecret, _role);
-            if (missing.Count > 0)
-            {
-                var msg = "缺少密码环境变量: " + string.Join(", ", missing);
-                AppendLog($"[{_role}] {msg}");
-                return new OperationResult(false, msg);
-            }
-
+            var skippedMissing = new List<string>();
             var started = 0;
             foreach (var account in assigned)
             {
+                if (string.IsNullOrWhiteSpace(ReadSecret(account.PasswordEnvironmentVariable)))
+                {
+                    skippedMissing.Add(account.AccountId);
+                    continue;
+                }
+
                 if (!_activeWorkers.ContainsKey(account.AccountId))
                 {
                     StartSingleAccountUnsafe(account);
@@ -604,7 +603,14 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 }
             }
 
-            return new OperationResult(true, $"当前共 {assigned.Count} 个账号运行中（本次新启动 {started} 个）。");
+            if (skippedMissing.Count > 0)
+            {
+                var skipMsg = $"已启动 {_activeWorkers.Count} 个账号；以下账号因缺少密码被跳过: {string.Join(", ", skippedMissing)}";
+                AppendLog($"[{_role}] {skipMsg}");
+                return new OperationResult(_activeWorkers.Count > 0, skipMsg);
+            }
+
+            return new OperationResult(true, $"当前共 {_activeWorkers.Count} 个账号运行中（本次新启动 {started} 个）。");
         }
         finally
         {
