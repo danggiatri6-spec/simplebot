@@ -6,6 +6,8 @@ services:
     image: cloud-slbot:local
     init: true
     restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 45s
     env_file:
       - .env
     environment:
@@ -23,6 +25,9 @@ services:
     cap_drop:
       - ALL
     pids_limit: 256
+    # Optional host-specific limits. Enable only after measuring the workload.
+    # mem_limit: 4g
+    # cpus: 2.0
     logging:
       driver: json-file
       options:
