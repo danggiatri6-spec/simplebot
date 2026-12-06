@@ -4,7 +4,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from analyze_container_samples import analyze, format_bytes, parse_pair, parse_size, percentile
+analyzer = __import__("runpy").run_path(str(Path(__file__).resolve().parents[1] / "analyze-container-samples.py"))
+analyze = analyzer["analyze"]
+format_bytes = analyzer["format_bytes"]
+parse_pair = analyzer["parse_pair"]
+parse_size = analyzer["parse_size"]
+percentile = analyzer["percentile"]
 
 
 class ContainerSampleAnalysisTests(unittest.TestCase):
