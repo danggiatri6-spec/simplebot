@@ -5,9 +5,10 @@ using CloudSLBot.Runtime.Configuration;
 using CloudSLBot.Runtime.Diagnostics;
 using CloudSLBot.Runtime.Workers;
 
-var configPath = args.Length > 0
-    ? args[0]
-    : Environment.GetEnvironmentVariable("SLBOT_CONFIG_PATH") ?? "config/accounts.json";
+var validateConfigurationOnly = args.Length > 0 && args[0] == "--validate-config";
+var configPath = validateConfigurationOnly
+    ? args.Length > 1 ? args[1] : Environment.GetEnvironmentVariable("SLBOT_CONFIG_PATH") ?? "config/accounts.json"
+    : args.Length > 0 ? args[0] : Environment.GetEnvironmentVariable("SLBOT_CONFIG_PATH") ?? "config/accounts.json";
 
 if (!File.Exists(configPath))
 {
@@ -56,6 +57,19 @@ catch (Exception exception) when (exception is IOException or System.Text.Json.J
 {
     Console.Error.WriteLine($"Configuration error: {exception.Message}");
     return 2;
+}
+
+if (validateConfigurationOnly)
+{
+    var missingVariables = configuration.GetMissingPasswordEnvironmentVariables();
+    if (missingVariables.Count > 0)
+    {
+        Console.Error.WriteLine("Missing or empty password environment variable(s): " + string.Join(", ", missingVariables));
+        return 2;
+    }
+
+    Console.WriteLine($"Configuration valid: {configuration.Accounts.Count} account(s). No grid sessions were started.");
+    return 0;
 }
 
 var assignedAccounts = configuration.Accounts
