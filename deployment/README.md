@@ -55,6 +55,10 @@ docker compose --env-file deployment/.env -f deployment/docker-compose.yml run -
 
 The preflight reports missing variable names only, never secret values.
 
+## Single-account acceptance gate
+
+Before scaling beyond one avatar, follow [`docs/SINGLE_ACCOUNT_ACCEPTANCE.md`](../docs/SINGLE_ACCOUNT_ACCEPTANCE.md). It covers offline validation, real-login observation, reconnect behavior, SIGTERM shutdown, and a short resource baseline. A successful config preflight or CI run is not evidence of a successful grid login.
+
 ## Start one node
 
 ```bash
