@@ -30,6 +30,7 @@ internal static class ControlPlaneHtml
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
     .badge.on { background: #14532d; color: #86efac; }
     .badge.off { background: #334155; color: #cbd5e1; }
+    .badge.warn { background: #78350f; color: #fde68a; }
     .badge.err { background: #7f1d1d; color: #fca5a5; }
     pre { background: #020617; border: 1px solid #1e293b; border-radius: 8px; padding: 10px; height: 240px; overflow-y: auto; font-size: 12px; line-height: 1.45; white-space: pre-wrap; color: #cbd5e1; margin: 8px 0 0; }
     #msg { margin-top: 10px; font-size: 13px; min-height: 18px; }
@@ -87,6 +88,7 @@ internal static class ControlPlaneHtml
         <tr>
           <th>Account ID</th>
           <th>角色名</th>
+          <th>在线状态</th>
           <th>密码环境变量</th>
           <th>运行位置（本地 / 云端 / 停用）</th>
           <th>操作</th>
@@ -117,17 +119,40 @@ internal static class ControlPlaneHtml
   <script>
     let accounts = [];
     let savedSecretVars = new Set();
+    let latestState = null;
     const msgEl = document.getElementById('msg');
     function showMsg(text, ok = true) {
       msgEl.textContent = text;
       msgEl.style.color = ok ? '#86efac' : '#fca5a5';
     }
 
+    function getAccountBadge(acc) {
+      if (!latestState || acc.target === 'disabled') return { text: 'Offline', cls: 'off' };
+      const node = acc.target === 'cloud' ? latestState.cloudStatus : latestState.localStatus;
+      if (!node || !node.reachable || !node.running) return { text: 'Offline', cls: 'off' };
+      const states = node.accountStates || {};
+      const st = states[acc.accountId] || states[acc.accountId.toLowerCase()];
+      if (st === 'online') return { text: 'Online', cls: 'on' };
+      if (st === 'reconnecting') return { text: 'Reconnecting', cls: 'warn' };
+      if (st === 'connecting') return { text: 'Connecting...', cls: 'warn' };
+      return { text: 'Offline', cls: 'off' };
+    }
+
+    function updateAccountBadges() {
+      accounts.forEach((acc, idx) => {
+        const el = document.getElementById('status_' + idx);
+        if (!el) return;
+        const b = getAccountBadge(acc);
+        el.textContent = b.text;
+        el.className = 'badge ' + b.cls;
+      });
+    }
+
     function renderAccounts() {
       const tbody = document.getElementById('accountRows');
       tbody.innerHTML = '';
       if (accounts.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="5" style="color:#94a3b8;">暂无账号，请在上方添加。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="6" style="color:#94a3b8;">暂无账号，请在上方添加。</td></tr>';
         return;
       }
       accounts.forEach((acc, idx) => {
@@ -135,10 +160,12 @@ internal static class ControlPlaneHtml
         const secretBadge = hasSecret
           ? '<span class="badge on" style="margin-left:6px;">已保存</span>'
           : '<span class="badge err" style="margin-left:6px;">未设置</span>';
+        const b = getAccountBadge(acc);
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td><code>${acc.accountId}</code></td>
           <td>${acc.firstName} ${acc.lastName}</td>
+          <td><span id="status_${idx}" class="badge ${b.cls}">${b.text}</span></td>
           <td><code>${acc.passwordEnvironmentVariable}</code>${secretBadge}</td>
           <td>
             <label style="display:inline;margin-right:10px;"><input type="radio" style="width:auto;" name="t_${idx}" value="local" ${acc.target==='local'?'checked':''} onchange="accounts[${idx}].target='local'"> 本地</label>
@@ -228,6 +255,7 @@ internal static class ControlPlaneHtml
       try {
         const res = await fetch('/api/state');
         const data = await res.json();
+        latestState = data;
         if (!initialized && syncAccounts) {
           accounts = data.accounts || [];
           savedSecretVars = new Set(data.savedSecretVars || []);
@@ -241,6 +269,7 @@ internal static class ControlPlaneHtml
             renderAccounts();
           }
         }
+        updateAccountBadges();
         const lb = document.getElementById('localBadge');
         lb.textContent = data.localStatus.running ? ('运行中 (PID ' + data.localStatus.pid + ')') : '未运行';
         lb.className = 'badge ' + (data.localStatus.running ? 'on' : 'off');

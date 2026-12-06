@@ -26,6 +26,7 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private HttpListener _listener = new();
     private readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(5) };
     private readonly ConcurrentDictionary<string, string> _secrets = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _accountStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _workerLock = new(1, 1);
     private readonly object _logLock = new();
     private readonly Queue<string> _logLines = new();
@@ -399,7 +400,7 @@ public sealed class ControlPlaneServer : IAsyncDisposable
                 return new OperationResult(false, msg);
             }
 
-            StartWorkerUnsafe();
+            StartWorkerUnsafe(assigned);
             return new OperationResult(true, $"已启动 {assigned.Count} 个账号。");
         }
         finally
@@ -408,8 +409,14 @@ public sealed class ControlPlaneServer : IAsyncDisposable
         }
     }
 
-    private void StartWorkerUnsafe()
+    private void StartWorkerUnsafe(IReadOnlyList<AccountConfiguration> assigned)
     {
+        _accountStates.Clear();
+        foreach (var account in assigned)
+        {
+            _accountStates[account.AccountId] = "connecting";
+        }
+
         var processPath = Environment.ProcessPath;
         var entryAssembly = typeof(ControlPlaneServer).Assembly.Location;
         var useApphost = !string.IsNullOrWhiteSpace(processPath)
@@ -488,6 +495,7 @@ public sealed class ControlPlaneServer : IAsyncDisposable
             AppendLog($"[{_role}] worker stopped.");
         }
 
+        _accountStates.Clear();
         proc.Dispose();
     }
 
@@ -513,37 +521,60 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private WorkerStatus GetWorkerStatus()
     {
         var running = _workerProcess is not null && !_workerProcess.HasExited;
+        if (!running)
+        {
+            _accountStates.Clear();
+        }
         int? pid = running ? _workerProcess?.Id : null;
         string logs;
         lock (_logLock)
         {
             logs = string.Join(Environment.NewLine, _logLines);
         }
-        return new WorkerStatus(true, running, pid, logs, null);
+        var states = new Dictionary<string, string>(_accountStates, StringComparer.OrdinalIgnoreCase);
+        return new WorkerStatus(true, running, pid, logs, null, states);
     }
 
     private async Task<WorkerStatus> FetchCloudStatusAsync(CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_cloudUrl))
         {
-            return new WorkerStatus(false, false, null, string.Empty, "未配置云端地址");
+            return new WorkerStatus(false, false, null, string.Empty, "未配置云端地址", null);
         }
 
         try
         {
             var status = await _httpClient.GetFromJsonAsync<WorkerStatus>($"{_cloudUrl}/api/status", JsonOptions, cancellationToken).ConfigureAwait(false);
             return status is null
-                ? new WorkerStatus(false, false, null, string.Empty, "云端返回空状态")
+                ? new WorkerStatus(false, false, null, string.Empty, "云端返回空状态", null)
                 : status with { Reachable = true };
         }
         catch (Exception ex)
         {
-            return new WorkerStatus(false, false, null, string.Empty, ex.Message);
+            return new WorkerStatus(false, false, null, string.Empty, ex.Message, null);
         }
     }
 
     private void AppendLog(string line)
     {
+        if (line.StartsWith('[') && line.IndexOf(']') is var closeIdx and > 1)
+        {
+            var id = line[1..closeIdx];
+            var rest = line[(closeIdx + 1)..].TrimStart();
+            if (rest.StartsWith("connected.", StringComparison.OrdinalIgnoreCase))
+            {
+                _accountStates[id] = "online";
+            }
+            else if (rest.StartsWith("session ended", StringComparison.OrdinalIgnoreCase))
+            {
+                _accountStates[id] = "reconnecting";
+            }
+            else if (rest.StartsWith("worker stopped", StringComparison.OrdinalIgnoreCase))
+            {
+                _accountStates[id] = "offline";
+            }
+        }
+
         lock (_logLock)
         {
             _logLines.Enqueue(line);
@@ -652,5 +683,5 @@ public sealed class ControlPlaneServer : IAsyncDisposable
     private sealed record SecretRequest(string EnvName, string Password);
     private sealed record CloudUrlRequest(string CloudUrl);
     private sealed record OperationResult(bool Ok, string Message);
-    private sealed record WorkerStatus(bool Reachable, bool Running, int? Pid, string Logs, string? Error);
+    private sealed record WorkerStatus(bool Reachable, bool Running, int? Pid, string Logs, string? Error, Dictionary<string, string>? AccountStates);
 }
