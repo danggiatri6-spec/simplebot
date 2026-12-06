@@ -22,7 +22,10 @@ public sealed class AccountWorker(
             .ToArray();
         var teleportPolicy = new TeleportOfferPolicy(allowedHosts);
 
-        session.InstantMessageReceived += OnInstantMessageReceived;
+        if (configuration.EnableInstantMessageNotifications)
+        {
+            session.InstantMessageReceived += OnInstantMessageReceived;
+        }
         session.TeleportOfferReceived += OnTeleportOfferReceived;
 
         try
@@ -37,7 +40,10 @@ public sealed class AccountWorker(
         }
         finally
         {
-            session.InstantMessageReceived -= OnInstantMessageReceived;
+            if (configuration.EnableInstantMessageNotifications)
+            {
+                session.InstantMessageReceived -= OnInstantMessageReceived;
+            }
             session.TeleportOfferReceived -= OnTeleportOfferReceived;
 
             try
