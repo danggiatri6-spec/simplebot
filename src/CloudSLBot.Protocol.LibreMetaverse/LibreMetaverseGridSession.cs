@@ -53,6 +53,8 @@ public sealed class LibreMetaverseGridSession : IGridSession
                 credentials.Password,
                 "CloudSLBot",
                 "0.1.0");
+            login.AgreeToTos = true;
+            login.ReadCritical = true;
 
             var succeeded = await _client.Network.LoginAsync(login, cancellationToken).ConfigureAwait(false);
             if (!succeeded)

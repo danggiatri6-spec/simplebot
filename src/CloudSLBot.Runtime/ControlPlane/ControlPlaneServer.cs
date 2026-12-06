@@ -840,7 +840,7 @@ public sealed class ControlPlaneServer : IAsyncDisposable
 
             foreach (var rawLine in File.ReadAllLines(_envSecretsPath, Encoding.UTF8))
             {
-                var line = rawLine.Trim();
+                var line = rawLine.TrimStart();
                 if (line.Length == 0 || line.StartsWith('#'))
                 {
                     continue;
