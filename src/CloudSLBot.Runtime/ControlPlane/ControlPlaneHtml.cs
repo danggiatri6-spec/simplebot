@@ -174,7 +174,11 @@ internal static class ControlPlaneHtml
             <label style="display:inline;margin-right:10px;"><input type="radio" style="width:auto;" name="t_${idx}" value="cloud" ${acc.target==='cloud'?'checked':''} onchange="accounts[${idx}].target='cloud'"> 云端</label>
             <label style="display:inline;"><input type="radio" style="width:auto;" name="t_${idx}" value="disabled" ${acc.target==='disabled'?'checked':''} onchange="accounts[${idx}].target='disabled'"> 停用</label>
           </td>
-          <td><button class="ghost" onclick="removeAccount(${idx})">移除</button></td>
+          <td style="white-space:nowrap;">
+            <button class="success" style="padding:4px 9px;font-size:12px;" onclick="startOne(${idx})">启动</button>
+            <button class="danger" style="padding:4px 9px;font-size:12px;" onclick="stopOne(${idx})">停止</button>
+            <button class="ghost" style="padding:4px 9px;font-size:12px;" onclick="removeAccount(${idx})">移除</button>
+          </td>
         `;
         tbody.appendChild(tr);
       });
@@ -212,6 +216,20 @@ internal static class ControlPlaneHtml
     function removeAccount(idx) {
       accounts.splice(idx, 1);
       renderAccounts();
+    }
+
+    async function startOne(idx) {
+      if (accounts[idx].target === 'disabled') {
+        accounts[idx].target = 'local';
+      }
+      renderAccounts();
+      await applyAndSync();
+    }
+
+    async function stopOne(idx) {
+      accounts[idx].target = 'disabled';
+      renderAccounts();
+      await applyAndSync();
     }
 
     async function saveCloudUrl() {
